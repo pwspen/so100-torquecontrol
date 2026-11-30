@@ -7,7 +7,7 @@ per cycle in rotation.
 """
 
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Protocol
 
 # Register -> (snapshot key, scale to engineering units).
@@ -34,7 +34,13 @@ STATUS_BITS = {
     5: "overload",
 }
 # Per-joint columns of the CSV log, in order.
-LOG_KEYS = ["position", "goal", *(key for key, _ in (*FAST.values(), *SLOW.values()))]
+LOG_KEYS = [
+    "position",
+    "target",
+    "goal",
+    "limited",
+    *(key for key, _ in (*FAST.values(), *SLOW.values())),
+]
 
 
 def log_header(joints: list[str]) -> list[str]:
@@ -92,9 +98,16 @@ class Telemetry:
             self.joints[motor][key] = round(value * scale, 2)
 
     def poll(
-        self, position: dict[str, float], goal: dict[str, float]
+        self,
+        position: dict[str, float],
+        target: dict[str, float],
+        goal: dict[str, float],
+        limited: Collection[str] = (),
     ) -> dict[str, Any]:
-        """Read one cycle's worth of registers and return the full snapshot."""
+        """Read one cycle's worth of registers and return the full snapshot.
+
+        `target` is the leader's position, `goal` what was sent after limiting.
+        """
         for register, (key, scale) in FAST.items():
             self._read(register, key, scale)
         register = self._slow[self._next]
@@ -103,7 +116,9 @@ class Telemetry:
 
         for motor, joint in self.joints.items():
             joint["position"] = _rounded(position.get(f"{motor}.pos"))
+            joint["target"] = _rounded(target.get(f"{motor}.pos"))
             joint["goal"] = _rounded(goal.get(f"{motor}.pos"))
+            joint["limited"] = motor in limited
             joint["alarms"] = alarms(joint.get("status"))
 
         now = time.perf_counter()

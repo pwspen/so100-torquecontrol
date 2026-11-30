@@ -16,3 +16,5 @@ Arms are identified by USB serial number, so replugging or swapping ports is fin
 `ports.json` is machine-specific and not committed. Teleop runs its own loop
 on lerobot's SO-100 classes (same calibration files as `lerobot-teleoperate`) so it
 can also read servo load and health, see [telemetry.md](telemetry.md).
+It also keeps each follower joint under `--load-limit` % (default 95) of its torque
+limit so the servos' overload protection doesn't trip, see [limiter.md](limiter.md).

@@ -5,7 +5,8 @@ Usage:
     uv run main.py calibrate  # calibrate both arms (once)
     uv run main.py            # teleoperate, dashboard at http://127.0.0.1:8000/
     uv run main.py demo       # dashboard with a fake arm, no hardware needed
-Options for teleop / demo: --fps N, --port N, --no-dashboard, --log FILE.csv
+Options for teleop / demo: --fps N, --port N, --no-dashboard, --log FILE.csv,
+    --load-limit PCT (0 disables)
 """
 
 import argparse
@@ -24,6 +25,7 @@ from serial.tools import list_ports
 
 from dashboard import Dashboard
 from demo import DemoBus
+from limiter import Limiter
 from telemetry import Bus, Telemetry, log_header, log_row
 
 CONFIG = Path(__file__).with_name("ports.json")
@@ -119,16 +121,27 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8000, help="dashboard port")
     parser.add_argument("--no-dashboard", action="store_true")
     parser.add_argument("--log", type=Path, help="write every snapshot to this CSV")
+    parser.add_argument(
+        "--load-limit",
+        type=float,
+        default=95,
+        help="hold each joint under this %% of its torque limit, 0 disables",
+    )
     return parser.parse_args(argv)
 
 
 def control_loop(
     bus: Bus,
-    step: Callable[[], tuple[dict[str, float], dict[str, float]]],
+    read: Callable[[], tuple[dict[str, float], dict[str, float]]],
+    send: Callable[[dict[str, float]], dict[str, float]],
     args: argparse.Namespace,
 ) -> None:
-    """Run `step` (returns position, goal) at `args.fps`, publishing telemetry."""
+    """At `args.fps`: `read` position and leader target, limit, `send` the goal.
+
+    `send` returns the goal actually sent. Telemetry is published every cycle.
+    """
     telemetry = Telemetry(bus)
+    limiter = Limiter(args.load_limit / 100)
     log = args.log.open("w", newline="") if args.log else None
     writer = csv.writer(log) if log else None
     if writer:
@@ -141,7 +154,9 @@ def control_loop(
     try:
         while True:
             start = time.perf_counter()
-            snapshot = telemetry.poll(*step())
+            position, target = read()
+            goal = send(limiter.limit(position, target, telemetry.joints))
+            snapshot = telemetry.poll(position, target, goal, limiter.holds)
             if dashboard:
                 dashboard.publish(snapshot)
             if writer:
@@ -170,7 +185,8 @@ def teleop(argv: list[str]) -> None:
     try:
         control_loop(
             robot.bus,
-            lambda: (robot.get_observation(), robot.send_action(leader.get_action())),
+            lambda: (robot.get_observation(), leader.get_action()),
+            robot.send_action,
             args,
         )
     finally:
@@ -180,7 +196,7 @@ def teleop(argv: list[str]) -> None:
 
 def demo(argv: list[str]) -> None:
     bus = DemoBus()
-    control_loop(bus, bus.step, loop_args("demo", argv))
+    control_loop(bus, bus.read, bus.send, loop_args("demo", argv))
 
 
 def main() -> None:

@@ -13,9 +13,9 @@ same page fed by a fake arm (`demo.py`), so it can be checked without hardware.
   signed load against ±limit, and all its registers (see [telemetry.md](telemetry.md)).
 
 History lives in the browser only. To keep it, pass `--log loads.csv`: every loop
-cycle is written as one row (`t`, `hz`, then `<joint>.<key>` for position, goal, load,
-current, temperature, voltage, velocity, status). Slow registers are blank until
-first read.
+cycle is written as one row (`t`, `hz`, then `<joint>.<key>` for position, leader
+target, goal, limited, load, current, temperature, voltage, velocity, status). Slow
+registers are blank until first read.
 
 `dashboard.py` streams snapshots over Server-Sent Events at most 20 times a second;
 `dashboard.js` builds the whole page, since the repo only holds Python/JS sources.

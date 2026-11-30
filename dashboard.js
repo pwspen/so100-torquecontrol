@@ -1,11 +1,13 @@
 // Joint dashboard: each follower joint is a circle coloured by |load| relative
 // to its torque limit, ringed by its peak over the last 30 s. Click a joint for
-// its load history and full register readout.
+// its load history and full register readout. A joint the load limiter is
+// holding back from the leader gets an orange label.
 
 /**
  * @typedef {{ load?: number, current?: number, temperature?: number,
  *   voltage?: number, velocity?: number, status?: number, alarms?: string[],
- *   position?: number | null, goal?: number | null, torque_limit?: number,
+ *   position?: number | null, goal?: number | null, target?: number | null,
+ *   limited?: boolean, torque_limit?: number,
  *   max_torque_limit?: number, protection_current?: number,
  *   overload_torque?: number, max_temperature?: number }} Joint
  * @typedef {{ t: number, hz: number, errors: number,
@@ -17,6 +19,7 @@ const RADIUS = 42;
 const LABEL_GAP = RADIUS + 16;
 const PEAK_RADIUS = RADIUS + 8;
 const HISTORY_SECONDS = 30;
+const LIMITED = "#f90";
 // Schematic side view, not forward kinematics.
 // Each joint: centre and which side its label goes, away from the links.
 /** @type {Record<string, [number, number, string]>} */
@@ -62,6 +65,7 @@ document.head.insertAdjacentHTML(
   td { padding: 4px 0; border-bottom: 1px solid #222; }
   td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   .alarm { color: #f55; font-weight: 600; }
+  .limited { color: #f90; font-weight: 600; }
   .joint { cursor: pointer; }
   .joint text { pointer-events: none; font-variant-numeric: tabular-nums; }
   canvas { width: 340px; height: 110px; background: #181818; margin-bottom: 4px; }
@@ -150,7 +154,7 @@ function drawArm() {
 			svg,
 		);
 	}
-	/** @type {Record<string, { circle: SVGElement, value: SVGElement, peak: SVGElement, peakText: SVGElement }>} */
+	/** @type {Record<string, { circle: SVGElement, value: SVGElement, peak: SVGElement, peakText: SVGElement, label: SVGElement }>} */
 	const views = {};
 	for (const name of names) {
 		const [cx, cy] = LAYOUT[name];
@@ -206,7 +210,7 @@ function drawArm() {
 			g,
 		);
 		label.textContent = name;
-		views[name] = { circle, value, peak, peakText };
+		views[name] = { circle, value, peak, peakText, label };
 	}
 	drawColorbar();
 	return views;
@@ -336,7 +340,14 @@ function rows(name, joint) {
 		],
 		["Overload torque", fmt(joint.overload_torque, " %", 0)],
 		["Position", fmt(joint.position, angle)],
+		["Leader target", fmt(joint.target, angle)],
 		["Goal", fmt(joint.goal, angle)],
+		[
+			"Held back",
+			joint.limited
+				? `<span class=limited>${fmt((joint.target ?? NaN) - (joint.goal ?? NaN), angle)}</span>`
+				: "–",
+		],
 		[
 			"Tracking error",
 			fmt((joint.goal ?? NaN) - (joint.position ?? NaN), angle),
@@ -394,6 +405,8 @@ function render() {
 		);
 		view.peakText.setAttribute("fill", fraction > 0.6 ? "#111" : "#ccc");
 		view.peakText.textContent = joint ? `peak ${Math.round(peak * 100)}%` : "";
+		view.label.setAttribute("fill", joint?.limited ? LIMITED : "#aaa");
+		view.label.textContent = joint?.limited ? `${name} · held` : name;
 	}
 	renderPanel();
 }

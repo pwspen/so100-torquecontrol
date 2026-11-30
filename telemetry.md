@@ -17,6 +17,9 @@ only one process can own the serial port.
 | `Overload_Torque` | `overload_torque` | % torque the servo drops to when overloaded |
 | `Max_Temperature_Limit` | `max_temperature` | °C, read once |
 
+Each joint also carries `position`, `target` (the leader), `goal` (sent after the
+[load limiter](limiter.md)) and `limited`.
+
 The slow registers are read one per cycle in rotation, so each refreshes every 5
 cycles. A failed telemetry read is counted in `errors` and never stops teleop.
 
