@@ -1,25 +1,25 @@
 """Serve the joint dashboard: a static page, a Server-Sent Events stream, and
-`POST /settings` to change teleop settings live.
+JSON `POST` actions (`/settings`, `/control`) handled by the supervisor.
 
-The control loop calls `publish` every cycle; the stream sends the latest
-snapshot to each browser at most every `STREAM_INTERVAL` seconds.
+`publish` is called with every snapshot; the stream sends the latest one to each
+browser at most every `STREAM_INTERVAL` seconds, unless it's forced through.
 """
 
-import html
 import json
 import threading
 import time
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from settings import LiveSettings
-
 SCRIPT = Path(__file__).with_name("dashboard.js")
 SHELL = (
-    "<!doctype html><meta charset=utf-8><title>SO-100 follower</title>"
-    '<body data-viewer="{viewer}"><script src=/dashboard.js></script>'
+    b"<!doctype html><meta charset=utf-8><title>SO-100 follower</title>"
+    b"<body><script src=/dashboard.js></script>"
 )
+# Takes the posted JSON object and returns the reply, or raises ValueError/TypeError.
+Action = Callable[[dict[str, Any]], dict[str, Any]]
 STREAM_INTERVAL = 0.05
 
 
@@ -27,13 +27,11 @@ class Dashboard:
     def __init__(
         self,
         port: int,
-        settings: LiveSettings,
-        viewer_url: str | None = None,
+        actions: Mapping[str, Action],
         host: str = "127.0.0.1",
     ) -> None:
-        """`viewer_url` is the 3D view to embed, if any."""
-        self.settings = settings
-        self._shell = SHELL.format(viewer=html.escape(viewer_url or "")).encode()
+        """`actions` maps a POST path to its handler."""
+        self.actions = actions
         self._data = b""
         self._version = 0
         self._published = 0.0
@@ -43,9 +41,10 @@ class Dashboard:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://{host}:{self.server.server_port}/"
 
-    def publish(self, snapshot: dict[str, Any]) -> None:
+    def publish(self, snapshot: dict[str, Any], force: bool = False) -> None:
+        """`force` skips the rate limit, for changes that mustn't be dropped."""
         now = time.perf_counter()
-        if now - self._published < STREAM_INTERVAL:
+        if not force and now - self._published < STREAM_INTERVAL:
             return
         self._published = now
         data = json.dumps(snapshot).encode()
@@ -71,7 +70,7 @@ class Dashboard:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 if self.path == "/":
-                    self._send(dashboard._shell, "text/html; charset=utf-8")
+                    self._send(SHELL, "text/html; charset=utf-8")
                 elif self.path == "/dashboard.js":
                     self._send(SCRIPT.read_bytes(), "text/javascript; charset=utf-8")
                 elif self.path == "/events":
@@ -80,20 +79,21 @@ class Dashboard:
                     self.send_error(404)
 
             def do_POST(self) -> None:
-                if self.path != "/settings":
+                action = dashboard.actions.get(self.path)
+                if action is None:
                     self.send_error(404)
                     return
                 try:
                     length = int(self.headers.get("Content-Length", 0))
-                    changes = json.loads(self.rfile.read(length))
-                    if not isinstance(changes, dict):
+                    request = json.loads(self.rfile.read(length))
+                    if not isinstance(request, dict):
                         raise TypeError("expected a JSON object")
-                    updated = dashboard.settings.update(changes)
+                    reply = action(request)
                 except (ValueError, TypeError) as error:  # ValueError includes bad JSON
                     body = json.dumps({"error": str(error)}).encode()
                     self._send(body, "application/json", 400)
                     return
-                self._send(json.dumps(updated.to_dict()).encode(), "application/json")
+                self._send(json.dumps(reply).encode(), "application/json")
 
             def _send(self, body: bytes, content_type: str, code: int = 200) -> None:
                 self.send_response(code)

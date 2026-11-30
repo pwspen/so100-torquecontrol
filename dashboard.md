@@ -26,5 +26,8 @@ registers are blank until first read.
 `dashboard.js` builds the whole page, since the repo only holds Python/JS sources.
 Standard library only, bound to localhost.
 
+Under the title, **Start / Stop / Restart** control the loop process, with its
+output shown when it stops or crashes, see [supervisor.md](supervisor.md).
+
 The **Settings** form under the servos changes the loop rate, load limit and grip
 limit while teleop runs, see [settings.md](settings.md).

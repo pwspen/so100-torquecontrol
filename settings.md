@@ -17,6 +17,6 @@ settings at the start of every cycle. Every snapshot carries them, so all open
 dashboards show the same values, and the orange tick on each bar follows the load
 limit. A form someone is editing isn't overwritten until they apply it.
 
-Changes last until teleop exits, and the next run starts from the command line
-again. `--grip-overshoot` isn't live, since changing it rewrites the gripper's
+Changes are kept across the dashboard's Restart and last until `main.py` exits.
+The next run starts from the command line again. `--grip-overshoot` isn't live, since changing it rewrites the gripper's
 position limits with torque off. Tests: `uv run python -m unittest settings_test`.

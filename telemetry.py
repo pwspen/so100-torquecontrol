@@ -53,6 +53,12 @@ def log_row(snapshot: dict[str, Any]) -> list[Any]:
     ]
 
 
+def status_line(snapshot: Mapping[str, Any]) -> str:
+    """One terminal line: loop rate and each joint's load."""
+    loads = " ".join(f"{j.get('load', 0):6.1f}" for j in snapshot["joints"].values())
+    return f"{snapshot['hz']:5.1f} Hz  load %: {loads}"
+
+
 class Bus(Protocol):
     """The part of lerobot's `SerialMotorsBus` telemetry needs."""
 

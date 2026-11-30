@@ -5,6 +5,7 @@ Usage:
     uv run main.py calibrate  # calibrate both arms (once)
     uv run main.py            # teleoperate, dashboard at http://127.0.0.1:8000/
     uv run main.py demo       # dashboard with a fake arm, no hardware needed
+With the dashboard, the loop runs in a child process it can stop and restart.
 Options for teleop / demo: --fps N, --port N, --no-dashboard, --no-viewer,
     --log FILE.csv, --load-limit PCT (0 disables), --grip-limit PCT;
     teleop only: --grip-overshoot PCT
@@ -24,12 +25,12 @@ from lerobot.teleoperators.so_leader import SO100Leader, SO100LeaderConfig
 from lerobot.utils.robot_utils import precise_sleep
 from serial.tools import list_ports
 
-from dashboard import Dashboard
 from demo import DemoBus
 from gripper import GRIPPER, overshoot
 from limiter import Limiter
 from settings import LiveSettings, Settings
-from telemetry import Bus, Telemetry, log_header, log_row
+from supervisor import PRINT_INTERVAL, Link, Supervisor, stop_signal
+from telemetry import Bus, Telemetry, log_header, log_row, status_line
 from viewer import Viewer
 
 CONFIG = Path(__file__).with_name("ports.json")
@@ -151,7 +152,13 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
         default=10,
         help="let the follower gripper close this %% of its range past calibration",
     )
+    # Set by the supervisor on the child it runs.
+    parser.add_argument("--supervised", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
+
+
+def initial_settings(args: argparse.Namespace) -> Settings:
+    return Settings(args.fps, args.load_limit, args.grip_limit, args.stall_time)
 
 
 def start_viewer(port: int) -> Viewer | None:
@@ -171,31 +178,28 @@ def control_loop(
 ) -> None:
     """Each cycle: `read` position and leader target, limit, `send` the goal.
 
-    `send` returns the goal actually sent. Telemetry is published every cycle.
-    Rate and limits come from `settings`, which the dashboard can change.
+    `send` returns the goal actually sent. Supervised, every cycle's telemetry
+    goes to the supervisor, which can change rate and limits in `settings`.
+    Runs until Ctrl+C, SIGTERM or the supervisor going away.
     """
+    stop = stop_signal()
     telemetry = Telemetry(bus)
-    settings = LiveSettings(
-        Settings(args.fps, args.load_limit, args.grip_limit, args.stall_time)
-    )
+    settings = LiveSettings(initial_settings(args))
+    link = Link(settings, stop) if args.supervised else None
     limiter = Limiter(0)
-    log = args.log.open("w", newline="") if args.log else None
+    # Appended to, so a restart from the dashboard doesn't wipe it.
+    log = args.log.open("a", newline="") if args.log else None
     writer = csv.writer(log) if log else None
-    if writer:
-        writer.writerow(log_header(list(bus.motors)))
+    if log and writer:
+        if not log.tell():
+            writer.writerow(log_header(list(bus.motors)))
         print(f"Logging to {args.log}")
-    viewer = None if args.no_dashboard or args.no_viewer else start_viewer(args.port)
-    dashboard = (
-        None
-        if args.no_dashboard
-        else Dashboard(args.port, settings, viewer and viewer.url)
-    )
-    if dashboard:
-        print(f"Dashboard: {dashboard.url}")
-    print("Running, Ctrl+C to stop.")
+    viewer = start_viewer(args.port) if link and not args.no_viewer else None
+    print("Running." if link else "Running, Ctrl+C to stop.")
     previous = time.perf_counter() - 1 / args.fps
+    printed = 0.0
     try:
-        while True:
+        while not stop.is_set():
             start = time.perf_counter()
             dt, previous = start - previous, start
             current = settings.current
@@ -210,28 +214,24 @@ def control_loop(
             goal = send(limiter.limit(position, target, telemetry.joints, dt))
             snapshot = telemetry.poll(position, target, goal, limiter.holds)
             snapshot["settings"] = current.to_dict()
-            if dashboard:
-                dashboard.publish(snapshot)
+            snapshot["viewer"] = viewer and viewer.url
+            if link:
+                link.send(snapshot)
+            elif start - printed >= PRINT_INTERVAL:
+                printed = start
+                print(f"\r{status_line(snapshot)}", end="", flush=True)
             if viewer:
                 viewer.publish(snapshot)
             if writer:
                 writer.writerow(log_row(snapshot))
-            loads = " ".join(
-                f"{j.get('load', 0):6.1f}" for j in snapshot["joints"].values()
-            )
-            print(f"\r{snapshot['hz']:5.1f} Hz  load %: {loads}", end="", flush=True)
             precise_sleep(1 / current.fps - (time.perf_counter() - start))
-    except KeyboardInterrupt:
-        print()
     finally:
-        if dashboard:
-            dashboard.close()
+        print("Stopping." if link else "\nStopping.")
         if log:
             log.close()
 
 
-def teleop(argv: list[str]) -> None:
-    args = loop_args("teleop", argv)
+def teleop(args: argparse.Namespace) -> None:
     follower_port, leader_port = resolve_ports()
     robot = SO100Follower(SO100FollowerConfig(port=follower_port, id=FOLLOWER_ID))
     leader = SO100Leader(SO100LeaderConfig(port=leader_port, id=LEADER_ID))
@@ -250,9 +250,30 @@ def teleop(argv: list[str]) -> None:
         robot.disconnect()
 
 
-def demo(argv: list[str]) -> None:
+def demo(args: argparse.Namespace) -> None:
     bus = DemoBus()
-    control_loop(bus, bus.read, bus.send, loop_args("demo", argv))
+    control_loop(bus, bus.read, bus.send, args)
+
+
+def run(command: str, argv: list[str]) -> None:
+    """Run the loop here without a dashboard, else under a supervisor."""
+    args = loop_args(command, argv)
+    if args.supervised or args.no_dashboard:
+        {"teleop": teleop, "demo": demo}[command](args)
+        return
+    if command == "teleop":
+        resolve_ports()  # here, so first-time setup can prompt in the terminal
+    child = [sys.executable, str(Path(__file__).resolve()), command, *argv]
+    try:
+        supervisor = Supervisor(
+            [*child, "--supervised"], LiveSettings(initial_settings(args)), args.port
+        )
+    except OSError as error:
+        sys.exit(
+            f"Can't serve the dashboard on port {args.port} ({error}). "
+            "Is another main.py still running?"
+        )
+    supervisor.run()
 
 
 def main() -> None:
@@ -261,8 +282,8 @@ def main() -> None:
     commands: dict[str, Callable[[list[str]], None]] = {
         "setup": lambda _: setup(),
         "calibrate": lambda _: calibrate(),
-        "teleop": teleop,
-        "demo": demo,
+        "teleop": lambda argv: run("teleop", argv),
+        "demo": lambda argv: run("demo", argv),
     }
     if command not in commands:
         sys.exit(__doc__)

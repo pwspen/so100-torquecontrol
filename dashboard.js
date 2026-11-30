@@ -1,6 +1,7 @@
 // Follower dashboard: the 3D view from Rerun on the left, and on the right the
 // arm as a chain of servos from base to gripper. Each servo shows how hard it is
-// pushing; click one for its load history and readings.
+// pushing; click one for its load history and readings. Buttons start, stop and
+// restart the control loop process, see supervisor.md.
 
 /**
  * @typedef {{ load?: number, current?: number, temperature?: number,
@@ -10,7 +11,11 @@
  *   max_torque_limit?: number, protection_current?: number,
  *   overload_torque?: number, max_temperature?: number }} Joint
  * @typedef {{ t: number, hz: number, errors: number,
- *   joints: Record<string, Joint>, settings?: Settings }} Snapshot
+ *   joints: Record<string, Joint>, settings?: Settings,
+ *   viewer?: string | null }} Snapshot
+ * @typedef {{ state: "stopped" | "starting" | "running" | "stopping" | "crashed",
+ *   pid: number | null, exit_code: number | null, log?: string[] }} Process
+ * @typedef {Partial<Snapshot> & { process?: Process }} Message
  * @typedef {{ fps: number, load_limit: number,
  *   grip_limit: number | null, stall_time: number }} Settings
  * @typedef {{ row: HTMLElement, dot: HTMLElement, value: HTMLElement,
@@ -43,6 +48,13 @@ document.head.insertAdjacentHTML(
   .status { color: #888; margin-bottom: 16px; }
   .status b { color: #5c5; }
   .status b.off { color: ${ALARM}; }
+  .controls { margin-bottom: 12px; }
+  .controls button { margin-right: 6px; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  .log { margin: 0 0 16px; padding: 8px; max-height: 240px; overflow: auto;
+         background: #181818; border-radius: 4px; color: #aaa; font-size: 12px;
+         white-space: pre-wrap; }
+  .log:empty { display: none; }
   .explain { color: #999; font-size: 13px; line-height: 1.4; margin-bottom: 6px; }
   .scale { height: 8px; border-radius: 4px; margin-bottom: 4px; }
   .ticks { display: flex; justify-content: space-between; color: #777;
@@ -128,12 +140,16 @@ function fmt(value, unit = "", digits = 1) {
 /** @param {number} fraction */
 const percent = (fraction) => `${Math.round(fraction * 100)}%`;
 
-const viewer = document.body.dataset.viewer;
 document.body.innerHTML = `
-<main>${viewer ? `<iframe src="${viewer}"></iframe>` : "<p>3D view is off</p>"}</main>
+<main><p>3D view starts with the control loop</p></main>
 <aside>
   <h1>SO-100 follower</h1>
   <div class=status></div>
+  <div class=controls>
+    <button data-action=start>Start</button><button data-action=stop>Stop</button><button
+      data-action=restart title="Stop, then start again with the latest code">Restart</button>
+  </div>
+  <pre class=log></pre>
   <div class=explain>Each dot is a servo, from the base up to the gripper. The bar
     is how hard it's pushing, as a share of its torque limit; the white tick is
     its peak over the last ${HISTORY_SECONDS} s, and the <span style="color:${HELD}">orange
@@ -158,12 +174,16 @@ document.body.innerHTML = `
         held. Fast free moves never count.</small></label>
     <button>Update</button><span class=saved></span>
   </form>
-  <div class=explain>Changes apply on the next control cycle and last until teleop
-    restarts; the command line sets the starting values.</div>
+  <div class=explain>Changes apply on the next control cycle and are kept across
+    Restart, until main.py exits; the command line sets the starting values.</div>
 </aside>`;
 const statusLine = /** @type {HTMLElement} */ (
 	document.querySelector(".status")
 );
+const main = /** @type {HTMLElement} */ (document.querySelector("main"));
+const log = /** @type {HTMLElement} */ (document.querySelector(".log"));
+/** @type {NodeListOf<HTMLButtonElement>} */
+const buttons = document.querySelectorAll(".controls button");
 const servos = /** @type {HTMLElement} */ (document.querySelector("#servos"));
 /** @type {HTMLElement} */ (document.querySelector(".scale")).style.background =
 	`linear-gradient(to right, ${[0, 0.25, 0.5, 0.75, 1].map(loadColor).join(", ")})`;
@@ -181,6 +201,10 @@ details.addEventListener("click", (event) => event.stopPropagation());
 
 /** @type {Snapshot | null} */
 let snapshot = null;
+/** @type {Process | null} null while main.py can't be reached */
+let process = null;
+/** @type {string | null} pid and URL of the 3D view on screen */
+let shownViewer = null;
 /** @type {string | null} */
 let selected = null;
 let lastMessage = 0;
@@ -320,13 +344,52 @@ function readings(name, joint) {
 }
 
 function renderStatus() {
-	const live = Date.now() - lastMessage < 1500;
+	const state = process?.state;
+	const live = state === "running" && Date.now() - lastMessage < 1500;
 	const errors = snapshot?.errors
 		? ` · ${snapshot.errors} failed servo reads`
 		: "";
+	/** @type {Record<string, string>} */
+	const words = {
+		starting: "control loop starting…",
+		running: "no data from the control loop",
+		stopping: "control loop stopping…",
+		stopped: "control loop stopped",
+		crashed: `control loop crashed (exit code ${process?.exit_code})`,
+	};
 	statusLine.innerHTML = live
 		? `<b>●</b> live · ${fmt(snapshot?.hz, " Hz")} control loop${errors}`
-		: `<b class=off>●</b> ${snapshot ? "no data, is teleop still running?" : "waiting for data…"}`;
+		: `<b class=off>●</b> ${state ? words[state] : "can't reach main.py, is it running?"}`;
+	/** @type {Record<string, boolean>} */
+	const enabled = {
+		start: state === "stopped" || state === "crashed",
+		stop: state === "starting" || state === "running",
+		restart: !!state && state !== "stopping",
+	};
+	for (const button of buttons)
+		button.disabled = !enabled[button.dataset.action ?? ""];
+	servos.style.opacity = live ? "" : "0.5"; // last readings, not current ones
+}
+
+// The process's output, while it isn't running normally.
+function renderLog() {
+	const lines = process?.log ?? [];
+	const scrolled = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+	log.textContent = lines.join("\n");
+	if (scrolled) log.scrollTop = log.scrollHeight;
+}
+
+// The 3D view belongs to the control loop process, so it's reloaded when that
+// process changes and removed when it stops.
+function renderViewer() {
+	const running = process?.state === "running";
+	const url = running && snapshot?.viewer ? snapshot.viewer : null;
+	const key = url && `${process?.pid} ${url}`;
+	if (key === shownViewer) return;
+	shownViewer = key;
+	main.innerHTML = url
+		? `<iframe src="${url}"></iframe>`
+		: `<p>${running ? "3D view is off" : "3D view starts with the control loop"}</p>`;
 }
 
 function render() {
@@ -416,13 +479,36 @@ form.addEventListener("submit", async (event) => {
 	}
 });
 
+for (const button of buttons)
+	button.addEventListener("click", async () => {
+		for (const b of buttons) b.disabled = true;
+		await fetch("/control", {
+			method: "POST",
+			body: JSON.stringify({ action: button.dataset.action }),
+		}).catch(() => null);
+		renderStatus(); // the stream brings the new state
+	});
+
 const events = new EventSource("/events");
 events.onmessage = (/** @type {MessageEvent} */ event) => {
-	snapshot = /** @type {Snapshot} */ (JSON.parse(event.data));
-	record(snapshot);
-	lastMessage = Date.now();
+	const message = /** @type {Message} */ (JSON.parse(event.data));
+	// A new process starts its own history.
+	if (message.process?.pid !== process?.pid && message.process?.pid)
+		for (const name of Object.keys(loadHistory)) delete loadHistory[name];
+	process = message.process ?? null;
+	if (message.joints) {
+		snapshot = /** @type {Snapshot} */ (message);
+		record(snapshot);
+		lastMessage = Date.now();
+	}
 	render();
+	renderLog();
+	renderViewer();
 	fillForm();
+};
+events.onerror = () => {
+	process = null;
+	renderStatus();
 };
 setInterval(renderStatus, 1000);
 render();

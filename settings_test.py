@@ -40,7 +40,9 @@ class UpdateTest(unittest.TestCase):
 class PostTest(unittest.TestCase):
     def setUp(self) -> None:
         self.settings = live()
-        self.dashboard = Dashboard(0, self.settings)
+        self.dashboard = Dashboard(
+            0, {"/settings": lambda changes: self.settings.update(changes).to_dict()}
+        )
         self.addCleanup(self.dashboard.close)
 
     def post(self, body: bytes) -> tuple[int, dict[str, object]]:
