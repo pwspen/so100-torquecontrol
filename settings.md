@@ -8,6 +8,7 @@ restart:
 | Control loop rate | `--fps` | 1–200 Hz |
 | Load limit | `--load-limit` | 0–100 %, 0 turns the [limiter](limiter.md) off |
 | Grip limit | `--grip-limit` | 0–100 %, empty uses the load limit, see [gripper.md](gripper.md) |
+| Stall time | `--stall-time` | 0–2 s a joint pushes over its limit unmoving before it's held |
 
 **Update** posts the form as JSON to `POST /settings`. `settings.py` checks each
 value and either swaps in a whole new `Settings` or rejects the whole request with

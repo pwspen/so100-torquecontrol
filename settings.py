@@ -11,7 +11,12 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 # Field -> (lowest, highest) allowed.
-RANGES = {"fps": (1, 200), "load_limit": (0, 100), "grip_limit": (0, 100)}
+RANGES = {
+    "fps": (1, 200),
+    "load_limit": (0, 100),
+    "grip_limit": (0, 100),
+    "stall_time": (0, 2),
+}
 
 
 @dataclass(frozen=True)
@@ -19,6 +24,7 @@ class Settings:
     fps: int  # control loop rate, Hz
     load_limit: float  # % of torque limit each joint is held under, 0 disables
     grip_limit: float | None  # % for the gripper, None to use load_limit
+    stall_time: float = 0.25  # s a joint may push over its limit unmoving before held
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

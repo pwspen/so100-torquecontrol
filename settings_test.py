@@ -16,6 +16,8 @@ class UpdateTest(unittest.TestCase):
         settings = live()
         settings.update({"fps": 30.4, "grip_limit": 40})
         self.assertEqual(settings.current, Settings(30, 95, 40.0))
+        settings.update({"stall_time": 0.5})
+        self.assertEqual(settings.current.stall_time, 0.5)
         settings.update({"grip_limit": None})
         self.assertIsNone(settings.current.grip_limit)
 
@@ -24,6 +26,7 @@ class UpdateTest(unittest.TestCase):
         for changes in (
             {"fps": 0},
             {"load_limit": 120},
+            {"stall_time": 5},
             {"load_limit": "high"},
             {"fps": True},
             {"speed": 1},

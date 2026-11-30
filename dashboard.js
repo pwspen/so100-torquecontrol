@@ -12,7 +12,7 @@
  * @typedef {{ t: number, hz: number, errors: number,
  *   joints: Record<string, Joint>, settings?: Settings }} Snapshot
  * @typedef {{ fps: number, load_limit: number,
- *   grip_limit: number | null }} Settings
+ *   grip_limit: number | null, stall_time: number }} Settings
  * @typedef {{ row: HTMLElement, dot: HTMLElement, value: HTMLElement,
  *   fill: HTMLElement, peak: HTMLElement, limit: HTMLElement,
  *   note: HTMLElement }} Row
@@ -153,6 +153,9 @@ document.body.innerHTML = `
         placeholder=same>%
       <small>The gripper's own load limit, i.e. how hard it squeezes. Empty uses
         the load limit.</small></label>
+    <label>Stall time<input name=stall_time type=number min=0 max=2 step=0.05>s
+      <small>How long a joint may push over its limit without moving before it's
+        held. Fast free moves never count.</small></label>
     <button>Update</button><span class=saved></span>
   </form>
   <div class=explain>Changes apply on the next control cycle and last until teleop
@@ -382,6 +385,7 @@ function fillForm() {
 	input("load_limit").value = String(settings.load_limit);
 	input("grip_limit").value =
 		settings.grip_limit === null ? "" : String(settings.grip_limit);
+	input("stall_time").value = String(settings.stall_time);
 }
 
 form.addEventListener("input", () => {
@@ -398,6 +402,7 @@ form.addEventListener("submit", async (event) => {
 			fps: Number(input("fps").value),
 			load_limit: Number(input("load_limit").value),
 			grip_limit: grip === "" ? null : Number(grip),
+			stall_time: Number(input("stall_time").value),
 		}),
 	}).catch(() => null);
 	const result = response ? await response.json() : { error: "no connection" };

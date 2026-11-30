@@ -140,6 +140,12 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
         help="grip force: hold the gripper under this %% instead of --load-limit",
     )
     parser.add_argument(
+        "--stall-time",
+        type=float,
+        default=0.25,
+        help="seconds a joint may push over its limit without moving before it's held",
+    )
+    parser.add_argument(
         "--grip-overshoot",
         type=float,
         default=10,
@@ -169,7 +175,9 @@ def control_loop(
     Rate and limits come from `settings`, which the dashboard can change.
     """
     telemetry = Telemetry(bus)
-    settings = LiveSettings(Settings(args.fps, args.load_limit, args.grip_limit))
+    settings = LiveSettings(
+        Settings(args.fps, args.load_limit, args.grip_limit, args.stall_time)
+    )
     limiter = Limiter(0)
     log = args.log.open("w", newline="") if args.log else None
     writer = csv.writer(log) if log else None
@@ -185,9 +193,11 @@ def control_loop(
     if dashboard:
         print(f"Dashboard: {dashboard.url}")
     print("Running, Ctrl+C to stop.")
+    previous = time.perf_counter() - 1 / args.fps
     try:
         while True:
             start = time.perf_counter()
+            dt, previous = start - previous, start
             current = settings.current
             limiter.max_usage = current.load_limit / 100
             limiter.per_joint = (
@@ -195,8 +205,9 @@ def control_loop(
                 if current.grip_limit is None
                 else {GRIPPER: current.grip_limit / 100}
             )
+            limiter.stall_time = current.stall_time
             position, target = read()
-            goal = send(limiter.limit(position, target, telemetry.joints))
+            goal = send(limiter.limit(position, target, telemetry.joints, dt))
             snapshot = telemetry.poll(position, target, goal, limiter.holds)
             snapshot["settings"] = current.to_dict()
             if dashboard:

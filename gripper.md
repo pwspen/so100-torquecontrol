@@ -13,7 +13,9 @@ unchanged. Closing the leader now drives the follower jaws into each other or
 into the object, and the [load limiter](limiter.md) holds the grip:
 
 - `--grip-limit PCT` sets the grip force as % of the gripper's torque limit
-  (lerobot sets that to 50% of max torque). It defaults to `--load-limit`.
+  (lerobot sets that to 50% of max torque). It defaults to `--load-limit`. It
+  only applies once the jaws stop moving, so opening and closing fast isn't
+  slowed down.
 - Follower gripper positions read slightly higher than before, since 0 now sits
   past the contact point.
 

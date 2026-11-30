@@ -61,9 +61,9 @@ class GripLimitTest(unittest.TestCase):
         for cycle in range(1000):
             position, target = bus.read()
             target["gripper.pos"] = 0.0  # leader fully closed on the object
-            goal = bus.send(limiter.limit(position, target, telemetry.joints))
+            goal = bus.send(limiter.limit(position, target, telemetry.joints, 1 / 60))
             snapshot = telemetry.poll(position, target, goal, limiter.holds)
-            if cycle > 30:
+            if cycle > 60:
                 peak = max(peak, usage(snapshot["joints"][GRIPPER]))
         self.assertIn(GRIPPER, limiter.holds)
         self.assertEqual(bus.read()[0]["gripper.pos"], GRASP)
