@@ -42,7 +42,14 @@ document.head.insertAdjacentHTML(
   body { margin: 0; height: 100vh; display: flex; background: #111; color: #ddd;
          font: 14px system-ui, sans-serif; }
   main { flex: 1; display: flex; }
-  main { min-width: 0; overflow: hidden; }
+  main { min-width: 0; overflow: hidden; position: relative; }
+  .look { position: absolute; top: 12px; left: 12px; display: flex; gap: 10px;
+          align-items: center; padding: 6px 10px; background: #000a;
+          border-radius: 4px; color: #aaa; font-size: 13px; }
+  .look label { display: flex; align-items: center; gap: 8px; margin: 0; }
+  .look input[type=range] { width: 120px; margin: 0; padding: 0; }
+  .look input[type=color] { width: 28px; height: 22px; padding: 0; border: 0;
+                            background: none; cursor: pointer; }
   main p { margin: auto; color: #777; }
   aside { flex: 0 0 380px; overflow-y: auto; padding: 20px; box-sizing: border-box;
           border-left: 1px solid #222; }

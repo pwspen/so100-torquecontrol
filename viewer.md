@@ -22,10 +22,12 @@ right-drag to pan. `--no-viewer` turns it off.
   middle of the calibrated range (gripper 0–100 % open), and the URDF wants
   radians from its own zero. `POSE` in `viewer.py` maps one to the other as a sign
   plus the URDF angle at lerobot 0. It starts at the middle of the URDF limits.
-  Only `shoulder_pan`'s sign has been checked against the real arm, and it's -1. If a joint turns the wrong way or
-  sits offset, fix its entry there. `GRIPPER_RANGE` does the same for the jaw.
+  Only `shoulder_pan`'s sign has been checked against the real arm, and it's -1.
+  If a joint turns the wrong way or sits offset, fix its entry there. `GRIPPER_RANGE` does the same for the jaw.
 - **Load:** the servo that drives each joint (the last visual mesh of the joint's
   parent link) is tinted by load, in 5 % steps, with the dashboard's `loadColor`.
-  Everything else is drawn at `OPACITY` (50 %), so the servos show through.
+  Everything else is drawn half see-through by default, so the servos show
+  through. The slider and colour picker at the top left of the view change the
+  opacity and colour of those parts, remembered by the browser.
 
 This view shows only the follower, not the leader.

@@ -18,7 +18,9 @@ const THREE_URL = "/three/three.module.js";
 const STL_URL = "/three/addons/STLLoader.js";
 const CONTROLS_URL = "/three/addons/OrbitControls.js";
 // Of everything but the servos, so their load colour always shows through.
+// The sliders over the view change it and the parts' colour, kept per browser.
 const OPACITY = 0.5;
+const LOOK_KEY = "viewer.look";
 
 /**
  * Build the arm in `container`, or return null if the dashboard has no model.
@@ -97,13 +99,7 @@ export async function createViewer(container) {
 		tinted[joint.name] = servos[joint.parent];
 	}
 	const opaque = new Set(Object.values(tinted));
-	for (const material of materials) {
-		if (opaque.has(material)) continue;
-		material.transparent = true;
-		material.opacity = OPACITY;
-		// So see-through parts never hide a servo behind them.
-		material.depthWrite = false;
-	}
+	const parts = materials.filter((material) => !opaque.has(material));
 
 	// Fixed, in metres, so the whole reach of the arm stays in view.
 	controls.target.set(0, 0.15, 0);
@@ -127,6 +123,49 @@ export async function createViewer(container) {
 		camera.updateProjectionMatrix();
 		draw();
 	}).observe(container);
+
+	/** @param {number} opacity */
+	const setOpacity = (opacity) => {
+		for (const material of parts) {
+			material.opacity = opacity;
+			material.transparent = opacity < 1;
+			// So see-through parts never hide a servo behind them.
+			material.depthWrite = opacity >= 1;
+			material.needsUpdate = true;
+		}
+		draw();
+	};
+	/** @param {string} color */
+	const setColor = (color) => {
+		for (const material of parts) material.color.set(color);
+		draw();
+	};
+	/** @type {{ opacity?: number, color?: string }} */
+	const look = JSON.parse(localStorage.getItem(LOOK_KEY) ?? "{}");
+	const panel = document.createElement("form");
+	panel.className = "look";
+	panel.innerHTML = `<label>Parts<input name=opacity type=range min=0 max=1
+	  step=0.05 title="Opacity of everything but the servos"></label>
+	  <input name=color type=color title="Colour of everything but the servos">`;
+	container.appendChild(panel);
+	const opacity = /** @type {HTMLInputElement} */ (
+		panel.elements.namedItem("opacity")
+	);
+	const color = /** @type {HTMLInputElement} */ (
+		panel.elements.namedItem("color")
+	);
+	opacity.value = String(look.opacity ?? OPACITY);
+	color.value = look.color ?? `#${parts[0].color.getHexString()}`;
+	panel.addEventListener("input", () => {
+		setOpacity(Number(opacity.value));
+		setColor(color.value);
+		localStorage.setItem(
+			LOOK_KEY,
+			JSON.stringify({ opacity: Number(opacity.value), color: color.value }),
+		);
+	});
+	setOpacity(Number(opacity.value));
+	setColor(color.value);
 
 	return {
 		update(pose, tints) {
