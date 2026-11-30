@@ -33,8 +33,12 @@ LEADER_ID = "leader"
 
 
 def usb_ports() -> dict[str, str]:
-    """Map USB serial number -> device path for every USB serial port."""
-    return {p.serial_number: p.device for p in list_ports.comports() if p.serial_number}
+    """Map USB serial number (or device path if the board has none) -> device path."""
+    return {
+        p.serial_number or p.device: p.device
+        for p in list_ports.comports()
+        if p.vid is not None
+    }
 
 
 def wait_for(prompt: str) -> None:
@@ -46,8 +50,12 @@ def setup() -> None:
     wait_for("Plug in BOTH arms")
     before = usb_ports()
     if len(before) < 2:
+        all_ports = [p.device for p in list_ports.comports()]
         sys.exit(
-            f"Expected 2 USB serial ports, found {len(before)}: {list(before.values())}"
+            f"Expected 2 USB serial ports, found {len(before)}: {list(before.values())}\n"
+            f"All serial ports on this machine: {all_ports}\n"
+            "Check that this runs on the computer the arms are plugged into, that the\n"
+            "USB-C cable carries data (not charge-only), and that each board is powered."
         )
 
     wait_for("Unplug the LEADER arm's USB cable")
