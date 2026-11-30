@@ -9,8 +9,7 @@ servos as a chain from base to gripper:
 
 - **Bar and %:** |`Present_Load`| as a share of the joint's torque limit (the lower
   of `Torque_Limit` and `Max_Torque_Limit`). Grey is idle, amber working, red at
-  the limit. The 3D servos use the same colours (`STOPS` in `viewer.py` and
-  `dashboard.js`).
+  the limit. The 3D servos use the same colours (`STOPS` in `dashboard.js`).
 - **White tick:** the peak over the last 30 s, so a brief saturation stays visible.
 - **Orange note:** the [load limiter](limiter.md) is holding the joint short of
   the leader, and by how much. **Red note:** a servo alarm.
@@ -22,9 +21,10 @@ cycle is written as one row (`t`, `hz`, then `<joint>.<key>` for position, leade
 target, goal, limited, load, current, temperature, voltage, velocity, status). Slow
 registers are blank until first read.
 
-`dashboard.py` streams snapshots over Server-Sent Events at most 20 times a second;
-`dashboard.js` builds the whole page, since the repo only holds Python/JS sources.
-Standard library only, bound to localhost.
+`dashboard.py` streams snapshots over Server-Sent Events at most 20 times a second,
+and serves the 3D view's downloaded files; `dashboard.js` builds the whole page,
+since the repo only holds Python/JS sources. Standard library only, bound to
+localhost.
 
 Under the title, **Start / Stop / Restart** control the loop process, with its
 output shown when it stops or crashes, see [supervisor.md](supervisor.md).

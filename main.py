@@ -25,13 +25,13 @@ from lerobot.teleoperators.so_leader import SO100Leader, SO100LeaderConfig
 from lerobot.utils.robot_utils import precise_sleep
 from serial.tools import list_ports
 
+import viewer
 from demo import DemoBus
 from gripper import GRIPPER, overshoot
 from limiter import Limiter
 from settings import LiveSettings, Settings
 from supervisor import PRINT_INTERVAL, Link, Supervisor, stop_signal
 from telemetry import Bus, Telemetry, log_header, log_row, status_line
-from viewer import Viewer
 
 CONFIG = Path(__file__).with_name("ports.json")
 BIN = Path(sys.executable).parent
@@ -147,7 +147,7 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8000, help="dashboard port")
     parser.add_argument("--no-dashboard", action="store_true")
     parser.add_argument(
-        "--no-viewer", action="store_true", help="skip the 3D view in the dashboard"
+        "--no-viewer", action="store_true", help="skip the 3D view (and its download)"
     )
     parser.add_argument("--log", type=Path, help="write every snapshot to this CSV")
     parser.add_argument(
@@ -182,13 +182,13 @@ def initial_settings(args: argparse.Namespace) -> Settings:
     return Settings(args.fps, args.load_limit, args.grip_limit, args.stall_time)
 
 
-def start_viewer(port: int) -> Viewer | None:
-    """The 3D view, on the two ports after the dashboard's, or None if it can't start."""
+def viewer_files() -> dict[str, Path]:
+    """The 3D view's files for the dashboard, or none if they can't be fetched."""
     try:
-        return Viewer(port + 1, port + 2)
-    except OSError as error:
+        return viewer.files()
+    except (OSError, SyntaxError) as error:  # ElementTree's ParseError is a SyntaxError
         print(f"3D view unavailable ({error}), the dashboard runs without it.")
-        return None
+        return {}
 
 
 def control_loop(
@@ -215,7 +215,6 @@ def control_loop(
         if not log.tell():
             writer.writerow(log_header(list(bus.motors)))
         print(f"Logging to {args.log}")
-    viewer = start_viewer(args.port) if link and not args.no_viewer else None
     print("Running." if link else "Running, Ctrl+C to stop.")
     previous = time.perf_counter() - 1 / args.fps
     printed = 0.0
@@ -235,14 +234,12 @@ def control_loop(
             goal = send(limiter.limit(position, target, telemetry.joints, dt))
             snapshot = telemetry.poll(position, target, goal, limiter.holds)
             snapshot["settings"] = current.to_dict()
-            snapshot["viewer"] = viewer and viewer.url
             if link:
+                snapshot["pose"] = viewer.pose(snapshot["joints"])
                 link.send(snapshot)
             elif start - printed >= PRINT_INTERVAL:
                 printed = start
                 print(f"\r{status_line(snapshot)}", end="", flush=True)
-            if viewer:
-                viewer.publish(snapshot)
             if writer:
                 writer.writerow(log_row(snapshot))
             precise_sleep(1 / current.fps - (time.perf_counter() - start))
@@ -289,9 +286,13 @@ def run(command: str, argv: list[str]) -> None:
     if command == "teleop":
         resolve_ports()  # here, so first-time setup can prompt in the terminal
     child = [sys.executable, str(Path(__file__).resolve()), command, *argv]
+    files = {} if args.no_viewer else viewer_files()
     try:
         supervisor = Supervisor(
-            [*child, "--supervised"], LiveSettings(initial_settings(args)), args.port
+            [*child, "--supervised"],
+            LiveSettings(initial_settings(args)),
+            args.port,
+            files,
         )
     except OSError as error:
         sys.exit(

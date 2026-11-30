@@ -1,7 +1,9 @@
-// Follower dashboard: the 3D view from Rerun on the left, and on the right the
+// Follower dashboard: the 3D view (viewer.js) on the left, and on the right the
 // arm as a chain of servos from base to gripper. Each servo shows how hard it is
 // pushing; click one for its load history and readings. Buttons start, stop and
 // restart the control loop process, see supervisor.md.
+
+import { createViewer } from "./viewer.js";
 
 /**
  * @typedef {{ load?: number, current?: number, temperature?: number,
@@ -12,7 +14,7 @@
  *   overload_torque?: number, max_temperature?: number }} Joint
  * @typedef {{ t: number, hz: number, errors: number,
  *   joints: Record<string, Joint>, settings?: Settings,
- *   viewer?: string | null }} Snapshot
+ *   pose?: Record<string, number> }} Snapshot
  * @typedef {{ state: "stopped" | "starting" | "running" | "stopping" | "crashed",
  *   pid: number | null, exit_code: number | null, log?: string[] }} Process
  * @typedef {Partial<Snapshot> & { process?: Process }} Message
@@ -24,7 +26,7 @@
  */
 
 const HISTORY_SECONDS = 30;
-// Same stops as viewer.py, so the 3D servos match: idle, working, at limit.
+// Load colours, also used for the 3D servos: idle, working, at limit.
 /** @type {[number, number[]][]} */
 const STOPS = [
 	[0, [90, 90, 90]],
@@ -40,7 +42,7 @@ document.head.insertAdjacentHTML(
   body { margin: 0; height: 100vh; display: flex; background: #111; color: #ddd;
          font: 14px system-ui, sans-serif; }
   main { flex: 1; display: flex; }
-  main iframe { flex: 1; border: 0; }
+  main { min-width: 0; overflow: hidden; }
   main p { margin: auto; color: #777; }
   aside { flex: 0 0 380px; overflow-y: auto; padding: 20px; box-sizing: border-box;
           border-left: 1px solid #222; }
@@ -83,7 +85,7 @@ document.head.insertAdjacentHTML(
   .saved { margin-left: 10px; font-size: 13px; color: #888; }
   .note { font-size: 12px; color: #888; margin-top: 3px; min-height: 15px; }
   .details { padding: 10px 0 4px; cursor: default; }
-  canvas { width: 100%; height: 90px; background: #181818; border-radius: 4px; }
+  .details canvas { width: 100%; height: 90px; background: #181818; border-radius: 4px; }
   .caption { color: #777; font-size: 12px; margin: 2px 0 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   td { padding: 3px 0; border-bottom: 1px solid #1e1e1e; }
@@ -141,7 +143,7 @@ function fmt(value, unit = "", digits = 1) {
 const percent = (fraction) => `${Math.round(fraction * 100)}%`;
 
 document.body.innerHTML = `
-<main><p>3D view starts with the control loop</p></main>
+<main><p>Loading 3D view…</p></main>
 <aside>
   <h1>SO-100 follower</h1>
   <div class=status></div>
@@ -203,8 +205,8 @@ details.addEventListener("click", (event) => event.stopPropagation());
 let snapshot = null;
 /** @type {Process | null} null while main.py can't be reached */
 let process = null;
-/** @type {string | null} pid and URL of the 3D view on screen */
-let shownViewer = null;
+/** @type {import("./viewer.js").Viewer | null} */
+let viewer = null;
 /** @type {string | null} */
 let selected = null;
 let lastMessage = 0;
@@ -368,7 +370,9 @@ function renderStatus() {
 	};
 	for (const button of buttons)
 		button.disabled = !enabled[button.dataset.action ?? ""];
-	servos.style.opacity = live ? "" : "0.5"; // last readings, not current ones
+	// Last readings, not current ones.
+	servos.style.opacity = live ? "" : "0.5";
+	main.style.opacity = live ? "" : "0.5";
 }
 
 // The process's output, while it isn't running normally.
@@ -379,17 +383,14 @@ function renderLog() {
 	if (scrolled) log.scrollTop = log.scrollHeight;
 }
 
-// The 3D view belongs to the control loop process, so it's reloaded when that
-// process changes and removed when it stops.
 function renderViewer() {
-	const running = process?.state === "running";
-	const url = running && snapshot?.viewer ? snapshot.viewer : null;
-	const key = url && `${process?.pid} ${url}`;
-	if (key === shownViewer) return;
-	shownViewer = key;
-	main.innerHTML = url
-		? `<iframe src="${url}"></iframe>`
-		: `<p>${running ? "3D view is off" : "3D view starts with the control loop"}</p>`;
+	if (!viewer || !snapshot?.pose) return;
+	/** @type {Record<string, string>} */
+	const tints = {};
+	// In 5 % steps, so a slowly drifting load doesn't recolour every update.
+	for (const [name, joint] of Object.entries(snapshot.joints))
+		tints[name] = loadColor(Math.round(usage(joint) * 20) / 20);
+	viewer.update(snapshot.pose, tints);
 }
 
 function render() {
@@ -500,10 +501,10 @@ events.onmessage = (/** @type {MessageEvent} */ event) => {
 		snapshot = /** @type {Snapshot} */ (message);
 		record(snapshot);
 		lastMessage = Date.now();
+		renderViewer();
 	}
 	render();
 	renderLog();
-	renderViewer();
 	fillForm();
 };
 events.onerror = () => {
@@ -512,3 +513,12 @@ events.onerror = () => {
 };
 setInterval(renderStatus, 1000);
 render();
+createViewer(main)
+	.then((created) => {
+		viewer = created;
+		if (!viewer) main.innerHTML = "<p>3D view is off</p>";
+		renderViewer();
+	})
+	.catch((error) => {
+		main.innerHTML = `<p>3D view failed: ${error}</p>`;
+	});

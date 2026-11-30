@@ -1,24 +1,18 @@
-"""Stream a 3D model of the follower to Rerun's web viewer, embedded in the dashboard.
+"""The files behind the dashboard's 3D view of the follower, and its joint angles.
 
-The SO-100 URDF and meshes are downloaded once from TheRobotStudio/SO-ARM100 at a
-pinned commit. Each joint is posed from the follower's position, and the servo
-that drives it is tinted by load, on the same scale as the dashboard. See viewer.md.
+The SO-100 URDF and meshes (from TheRobotStudio/SO-ARM100) and three.js are
+downloaded once at pinned versions. The URDF is turned into `model.json` for
+viewer.js, which poses it from the `pose` each snapshot carries. See viewer.md.
 """
 
+import json
 import math
-import time
-import urllib.parse
+import re
 import urllib.request
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from itertools import pairwise
 from pathlib import Path
 from typing import Any
-
-import rerun as rr
-import rerun.blueprint as rrb
-from rerun.urdf import UrdfTree
-
-from limiter import usage
 
 COMMIT = "141aea7bcac2744d92998e30268c413202a56f96"
 SOURCE = f"https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/{COMMIT}/Simulation/SO100"
@@ -35,6 +29,16 @@ MESHES = [
     )
     for suffix in ("", "_Motor")
 ] + ["Moving_Jaw"]
+THREE = "0.187.0"
+THREE_SOURCE = f"https://cdn.jsdelivr.net/npm/three@{THREE}"
+THREE_CACHE = Path.home() / ".cache" / "robot" / f"three-{THREE}"
+# Served path under /three/ -> path in the three package.
+THREE_FILES = {
+    "three.module.js": "build/three.module.js",
+    "three.core.js": "build/three.core.js",
+    "addons/STLLoader.js": "examples/jsm/loaders/STLLoader.js",
+    "addons/OrbitControls.js": "examples/jsm/controls/OrbitControls.js",
+}
 # lerobot reports degrees from the middle of each joint's calibrated range (the
 # gripper 0-100 % open); the URDF wants radians from its own zero. Per joint:
 # (sign, URDF angle at lerobot 0). Starts at the middle of the URDF limits, tune
@@ -47,18 +51,6 @@ POSE: dict[str, tuple[float, float]] = {
     "wrist_roll": (1.0, 0.0),
 }
 GRIPPER_RANGE = (0.0, 1.7)  # URDF jaw angle at 0 % and 100 % open
-# Load colour stops, shared with dashboard.js: idle grey, working amber, limit red.
-STOPS = [(0.0, (90, 90, 90)), (0.5, (240, 180, 40)), (1.0, (230, 50, 50))]
-INTERVAL = 1 / 20  # s between viewer updates
-
-
-def load_color(fraction: float) -> tuple[int, int, int]:
-    fraction = min(1.0, max(0.0, fraction))
-    for (a, low), (b, high) in pairwise(STOPS):
-        if fraction <= b:
-            f = (fraction - a) / (b - a)
-            return tuple(round(lo + (hi - lo) * f) for lo, hi in zip(low, high))  # type: ignore[return-value]
-    return STOPS[-1][1]
 
 
 def angle(joint: str, position: float) -> float:
@@ -70,72 +62,94 @@ def angle(joint: str, position: float) -> float:
     return zero + sign * math.radians(position)
 
 
-def download() -> Path:
-    """Fetch the URDF and meshes into the cache, once."""
-    urdf = CACHE / "so100.urdf"
-    for name in ["so100.urdf", *(f"assets/{mesh}.stl" for mesh in MESHES)]:
-        path = CACHE / name
-        if not path.exists():
-            print(f"Downloading 3D model: {name}")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with urllib.request.urlopen(f"{SOURCE}/{name}", timeout=30) as response:
-                data = response.read()
-            path.with_suffix(".part").write_bytes(data)
-            path.with_suffix(".part").rename(path)
-    return urdf
+def pose(joints: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
+    """URDF angles of the snapshot's joints that have a position."""
+    return {
+        name: angle(name, data["position"])
+        for name, data in joints.items()
+        if (name in POSE or name == "gripper") and data.get("position") is not None
+    }
 
 
-class Viewer:
-    def __init__(self, port: int, grpc_port: int) -> None:
-        tree = UrdfTree.from_file_path(download())
-        rr.init("so100")
-        stream = rr.serve_grpc(grpc_port=grpc_port)
-        rr.send_blueprint(self._blueprint())
-        rr.serve_web_viewer(web_port=port, open_browser=False, connect_to=stream)
-        tree.log_urdf_to_recording()
-        self._joints = {j.name: j for j in tree.joints() if j.joint_type != "fixed"}
-        # Each link's second visual is the servo that drives the joint below it.
-        self._servos = {
-            name: tree.get_visual_geometry_paths(joint.parent_link)[-1]
-            for name, joint in self._joints.items()
-        }
-        self._tints: dict[str, tuple[int, int, int]] = {}
-        self._logged = 0.0
-        self.url = f"http://127.0.0.1:{port}/?url={urllib.parse.quote(stream, safe='')}"
+def _fetch(url: str, path: Path) -> None:
+    if path.exists():
+        return
+    print(f"Downloading 3D view: {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url, timeout=30) as response:
+        data = response.read()
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    part.rename(path)
 
-    @staticmethod
-    def _blueprint() -> rrb.Blueprint:
-        return rrb.Blueprint(
-            rrb.Spatial3DView(
-                origin="/",
-                name="Follower",
-                contents=["+ /**", "- /so_arm100/collision_geometries/**"],
-            ),
-            collapse_panels=True,
-        )
 
-    def publish(self, snapshot: Mapping[str, Any]) -> None:
-        now = time.perf_counter()
-        if now - self._logged < INTERVAL:
-            return
-        self._logged = now
-        rr.set_time("time", timestamp=snapshot["t"])
-        for name, data in snapshot["joints"].items():
-            joint = self._joints.get(name)
-            if joint is None:
+def _numbers(element: ET.Element | None, key: str, default: str) -> list[float]:
+    value = default if element is None else element.get(key, default)
+    return [float(v) for v in value.split()]
+
+
+def model(urdf: str) -> dict[str, Any]:
+    """The URDF's links (their visual meshes and colours) and joints, for viewer.js."""
+    # Some <collision> blocks are closed by </visual>, which isn't XML, and
+    # collisions aren't drawn anyway.
+    urdf = re.sub(r"<collision>.*?</(?:collision|visual)>", "", urdf, flags=re.DOTALL)
+    robot = ET.fromstring(urdf)
+    colors = {
+        m.get("name"): _numbers(m.find("color"), "rgba", "0.5 0.5 0.5 1")[:3]
+        for m in robot.findall("material")
+    }
+    links: dict[str, list[dict[str, Any]]] = {}
+    for link in robot.findall("link"):
+        visuals = links.setdefault(link.get("name", ""), [])
+        for visual in link.findall("visual"):
+            mesh = visual.find("geometry/mesh")
+            if mesh is None:
                 continue
-            if data.get("position") is not None:
-                rr.log(
-                    f"joints/{name}",
-                    joint.compute_transform(angle(name, data["position"]), clamp=False),
-                )
-            # Static, because the URDF's own colour is static and would win.
-            # In 5 % steps, so a slowly drifting load doesn't resend it every update.
-            tint = load_color(round(usage(data) * 20) / 20)
-            if self._tints.get(name) != tint:
-                self._tints[name] = tint
-                rr.log(
-                    self._servos[name],
-                    rr.Asset3D.from_fields(albedo_factor=tint),
-                    static=True,
-                )
+            # A material either has its own colour or names one of the robot's.
+            material = visual.find("material")
+            color = material.find("color") if material is not None else None
+            origin = visual.find("origin")
+            visuals.append(
+                {
+                    "mesh": mesh.get("filename"),
+                    "color": _numbers(color, "rgba", "")[:3]
+                    if color is not None
+                    else colors.get(
+                        material.get("name") if material is not None else None,
+                        [0.5, 0.5, 0.5],
+                    ),
+                    "xyz": _numbers(origin, "xyz", "0 0 0"),
+                    "rpy": _numbers(origin, "rpy", "0 0 0"),
+                }
+            )
+    joints = [
+        {
+            "name": joint.get("name"),
+            "type": joint.get("type"),
+            "parent": joint.find("parent").get("link"),  # type: ignore[union-attr]
+            "child": joint.find("child").get("link"),  # type: ignore[union-attr]
+            "xyz": _numbers(joint.find("origin"), "xyz", "0 0 0"),
+            "rpy": _numbers(joint.find("origin"), "rpy", "0 0 0"),
+            "axis": _numbers(joint.find("axis"), "xyz", "1 0 0"),
+        }
+        for joint in robot.findall("joint")
+    ]
+    children = {joint["child"] for joint in joints}
+    root = next(name for name in links if name not in children)
+    return {"root": root, "links": links, "joints": joints}
+
+
+def files() -> dict[str, Path]:
+    """Download what's missing and return the dashboard path of each file."""
+    _fetch(f"{SOURCE}/so100.urdf", CACHE / "so100.urdf")
+    served = {"/model.json": CACHE / "model.json"}
+    for mesh in MESHES:
+        name = f"assets/{mesh}.stl"
+        _fetch(f"{SOURCE}/{name}", CACHE / name)
+        served[f"/model/{name}"] = CACHE / name
+    for name, source in THREE_FILES.items():
+        _fetch(f"{THREE_SOURCE}/{source}", THREE_CACHE / name)
+        served[f"/three/{name}"] = THREE_CACHE / name
+    text = json.dumps(model((CACHE / "so100.urdf").read_text()))
+    (CACHE / "model.json").write_text(text)
+    return served
