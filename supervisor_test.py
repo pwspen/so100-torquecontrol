@@ -53,6 +53,14 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(state["exit_code"], 1)
         self.assertIn("boom", state["log"])
 
+    def test_shows_stray_output_and_passes_settings(self) -> None:
+        script = "import os; print('hello'); print(os.environ['ROBOT_SETTINGS'])"
+        sup = self.start([sys.executable, "-c", script])
+        self.wait_for(sup, "stopped")
+        log = sup.state()["log"]
+        self.assertIn("hello", log)
+        self.assertTrue(any('"fps": 60' in line for line in log), log)
+
     def test_kills_a_child_that_ignores_stop(self) -> None:
         stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True, file=__import__('sys').stderr); time.sleep(60)"
         with mock.patch.object(supervisor, "STOP_TIMEOUT", 0.5):

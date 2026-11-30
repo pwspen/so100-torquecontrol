@@ -102,6 +102,27 @@ def resolve_ports() -> tuple[str, str]:
     return ports[saved["follower"]], ports[saved["leader"]]
 
 
+def connect(device: SO100Follower | SO100Leader) -> None:
+    """Connect without lerobot's calibration prompt, which a supervised child
+    can't answer. If the motors don't match the calibration file (e.g. a killed
+    run left the gripper's limits widened), write the file to them, as pressing
+    Enter at that prompt does."""
+    device.connect(calibrate=False)
+    if device.is_calibrated:
+        return
+    if not device.calibration:
+        device.disconnect()
+        sys.exit(
+            f"No calibration for the {device.id} arm, run `uv run main.py calibrate`."
+        )
+    print(
+        f"The {device.id} arm's motors don't match its calibration file, rewriting them."
+    )
+    device.bus.disable_torque()
+    device.bus.write_calibration(device.calibration)
+    device.configure()  # puts torque back the way connect left it
+
+
 def calibrate() -> None:
     follower, leader = resolve_ports()
     for args in (
@@ -235,8 +256,12 @@ def teleop(args: argparse.Namespace) -> None:
     follower_port, leader_port = resolve_ports()
     robot = SO100Follower(SO100FollowerConfig(port=follower_port, id=FOLLOWER_ID))
     leader = SO100Leader(SO100LeaderConfig(port=leader_port, id=LEADER_ID))
-    robot.connect()
-    leader.connect()
+    connect(robot)
+    try:
+        connect(leader)
+    except BaseException:
+        robot.disconnect()
+        raise
     try:
         with overshoot(robot.bus, args.grip_overshoot / 100):
             control_loop(

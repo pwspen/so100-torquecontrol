@@ -6,7 +6,7 @@ serves the dashboard and runs the control loop in a child process,
 
 - **Stop** sends the child SIGTERM. The loop finishes its cycle, disconnects the
   arms and exits. **Disconnecting turns the follower's torque off, so it goes
-  limp**; put it somewhere safe first. A child still running after 2 s
+  limp**; put it somewhere safe first. A child still running after 5 s
   (`STOP_TIMEOUT`) is killed, and then the servos keep their last goal.
 - **Start** runs a new child.
 - **Restart** is Stop then Start. The child is a fresh Python process, so it
@@ -26,10 +26,18 @@ which shuts things down in order. If the supervisor dies anyway, the child sees
 its stdin close and stops by itself. "Can't serve the dashboard on port 8000"
 means another `main.py` still has it.
 
-Pipes: the child writes snapshots as JSON lines on stdout (at most 20 a second)
-and reads settings as JSON lines on stdin. The first line is sent before its
-loop starts. Its prints go to stderr, which the supervisor echoes to the
-terminal. Each snapshot the dashboard streams carries `process` (state, pid,
+Pipes: the child writes snapshots as JSON lines on stdout (at most 20 a second).
+It gets its starting settings in the `ROBOT_SETTINGS` environment variable and
+changes as JSON lines on stdin, read in the background so the loop never waits
+on them. Its prints go to stderr, and any stdout line that isn't a snapshot is
+shown as output too. The supervisor echoes both to the terminal.
+
+Nothing in the child may prompt, since its stdin is the settings pipe. lerobot
+prompts on connect when the motors don't match the calibration file, which
+happens after a killed run leaves the gripper's limits widened
+([gripper.md](gripper.md)). `connect` in `main.py` writes the file to the motors
+instead, as pressing Enter there would. With no calibration file it exits and
+asks you to run `calibrate`. Each snapshot the dashboard streams carries `process` (state, pid,
 exit code, and the output while not running) and `viewer`, the child's 3D view
 URL. The page reloads the 3D view when the pid changes.
 

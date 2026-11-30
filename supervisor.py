@@ -3,9 +3,10 @@
 `Supervisor` lives in the `uv run main.py` process: it serves the dashboard and
 spawns `main.py <command> --supervised`, so every start loads the newest code.
 `Link` is the child's end. The child sends snapshots as JSON lines on its stdout,
-gets settings as JSON lines on its stdin, and prints to stderr, which the
-supervisor echoes to the terminal and keeps the end of for the dashboard. See
-supervisor.md.
+gets its starting settings in `SETTINGS_ENV` and changes as JSON lines on its
+stdin, and prints to stderr. The supervisor echoes that, and any stdout line
+that isn't a snapshot, to the terminal and keeps the end of it for the
+dashboard. See supervisor.md.
 """
 
 import json
@@ -23,7 +24,8 @@ from dashboard import STREAM_INTERVAL, Dashboard
 from settings import LiveSettings
 from telemetry import status_line
 
-STOP_TIMEOUT = 2.0  # s a child gets to stop cleanly before it's killed
+STOP_TIMEOUT = 5.0  # s a child gets to stop cleanly before it's killed
+SETTINGS_ENV = "ROBOT_SETTINGS"  # the child's starting settings, as JSON
 LOG_LINES = 40  # lines of child output the dashboard shows
 PRINT_INTERVAL = 0.5  # s between terminal status lines
 
@@ -46,14 +48,15 @@ class Link:
     """The child's end of the pipes to the supervisor."""
 
     def __init__(self, settings: LiveSettings, stop: threading.Event) -> None:
-        """Applies the settings the supervisor sends first, then listens for
-        changes. Sets `stop` when the supervisor goes away."""
+        """Applies the starting settings, then listens for changes in the
+        background, so nothing here can block the loop. Sets `stop` when the
+        supervisor goes away."""
         self._out = os.fdopen(os.dup(1), "w")
         os.dup2(2, 1)  # print() goes to stderr, keeping stdout for snapshots
         self._settings = settings
         self._stop = stop
         self._sent = 0.0
-        self._apply(sys.stdin.readline())
+        self._apply(os.environ.get(SETTINGS_ENV, "{}"))
         threading.Thread(target=self._listen, daemon=True).start()
 
     def send(self, snapshot: dict[str, Any]) -> None:
@@ -143,10 +146,13 @@ class Supervisor:
                 # Its own session, so a terminal Ctrl+C reaches only the
                 # supervisor, which then stops it in order.
                 start_new_session=True,
-                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                env={
+                    **os.environ,
+                    "PYTHONUNBUFFERED": "1",
+                    SETTINGS_ENV: json.dumps(self.settings.current.to_dict()),
+                },
             )
             self._process = process
-            self._send_settings()
             self._set_state("starting")
             threading.Thread(target=self._watch, args=(process,), daemon=True).start()
 
@@ -218,11 +224,14 @@ class Supervisor:
         )
         output.start()
         for line in process.stdout:
+            if process is not self._process:
+                continue
             try:
                 snapshot = json.loads(line)
             except ValueError:
-                continue
-            if process is not self._process:
+                snapshot = None
+            if not isinstance(snapshot, dict) or "joints" not in snapshot:
+                self._echo(line.rstrip("\n"))  # printed before the child's Link
                 continue
             if self._state == "starting":
                 self._set_state("running")
