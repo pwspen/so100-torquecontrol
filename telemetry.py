@@ -33,6 +33,18 @@ STATUS_BITS = {
     3: "current",
     5: "overload",
 }
+# Per-joint columns of the CSV log, in order.
+LOG_KEYS = ["position", "goal", *(key for key, _ in (*FAST.values(), *SLOW.values()))]
+
+
+def log_header(joints: list[str]) -> list[str]:
+    return ["t", "hz"] + [f"{joint}.{key}" for joint in joints for key in LOG_KEYS]
+
+
+def log_row(snapshot: dict[str, Any]) -> list[Any]:
+    return [snapshot["t"], snapshot["hz"]] + [
+        joint.get(key, "") for joint in snapshot["joints"].values() for key in LOG_KEYS
+    ]
 
 
 class Bus(Protocol):

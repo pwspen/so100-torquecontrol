@@ -1,5 +1,6 @@
 // Joint dashboard: each follower joint is a circle coloured by |load| relative
-// to its torque limit. Click a joint for its full register readout.
+// to its torque limit, ringed by its peak over the last 30 s. Click a joint for
+// its load history and full register readout.
 
 /**
  * @typedef {{ load?: number, current?: number, temperature?: number,
@@ -13,7 +14,9 @@
 
 const SVG = "http://www.w3.org/2000/svg";
 const RADIUS = 42;
-const LABEL_GAP = RADIUS + 12;
+const LABEL_GAP = RADIUS + 16;
+const PEAK_RADIUS = RADIUS + 8;
+const HISTORY_SECONDS = 30;
 // Schematic side view, not forward kinematics.
 // Each joint: centre and which side its label goes, away from the links.
 /** @type {Record<string, [number, number, string]>} */
@@ -61,6 +64,8 @@ document.head.insertAdjacentHTML(
   .alarm { color: #f55; font-weight: 600; }
   .joint { cursor: pointer; }
   .joint text { pointer-events: none; font-variant-numeric: tabular-nums; }
+  canvas { width: 340px; height: 110px; background: #181818; margin-bottom: 4px; }
+  .caption { color: #888; font-size: 12px; margin-bottom: 12px; }
 </style>`,
 );
 
@@ -75,14 +80,19 @@ function viridis(fraction) {
 	return `rgb(${rgb.join(",")})`;
 }
 
-// Fraction of the joint's effective torque limit currently in use.
+// Effective torque limit in % of max torque: the lower of the live and EEPROM limits.
 /** @param {Joint} joint */
-function usage(joint) {
+function torqueLimit(joint) {
 	const limits = [joint.torque_limit ?? 0, joint.max_torque_limit ?? 0].filter(
 		(v) => v > 0,
 	);
-	const limit = limits.length ? Math.min(...limits) : 100;
-	return Math.abs(joint.load ?? 0) / limit;
+	return limits.length ? Math.min(...limits) : 100;
+}
+
+// Fraction of the joint's torque limit currently in use.
+/** @param {Joint} joint */
+function usage(joint) {
+	return Math.abs(joint.load ?? 0) / torqueLimit(joint);
 }
 
 /**
@@ -102,6 +112,14 @@ const svg = node("svg", { viewBox: "0 0 640 520" });
 document.body.appendChild(svg);
 const aside = document.createElement("aside");
 document.body.appendChild(aside);
+aside.innerHTML =
+	"<div id=head></div><canvas width=680 height=220></canvas><div class=caption></div><div id=body></div>";
+const panelHead = /** @type {HTMLElement} */ (aside.querySelector("#head"));
+const panelBody = /** @type {HTMLElement} */ (aside.querySelector("#body"));
+const caption = /** @type {HTMLElement} */ (aside.querySelector(".caption"));
+const sparkline = /** @type {HTMLCanvasElement} */ (
+	aside.querySelector("canvas")
+);
 
 function drawArm() {
 	const names = Object.keys(LAYOUT);
@@ -132,7 +150,7 @@ function drawArm() {
 			svg,
 		);
 	}
-	/** @type {Record<string, { circle: SVGElement, value: SVGElement }>} */
+	/** @type {Record<string, { circle: SVGElement, value: SVGElement, peak: SVGElement, peakText: SVGElement }>} */
 	const views = {};
 	for (const name of names) {
 		const [cx, cy] = LAYOUT[name];
@@ -141,6 +159,19 @@ function drawArm() {
 			selected = name;
 			render();
 		});
+		// Peak ring: arc length and colour show the 30 s peak usage.
+		const peak = node(
+			"circle",
+			{
+				cx,
+				cy,
+				r: PEAK_RADIUS,
+				fill: "none",
+				"stroke-width": 6,
+				transform: `rotate(-90 ${cx} ${cy})`,
+			},
+			g,
+		);
 		const circle = node(
 			"circle",
 			{ cx, cy, r: RADIUS, stroke: "#111", "stroke-width": 4 },
@@ -157,6 +188,11 @@ function drawArm() {
 			},
 			g,
 		);
+		const peakText = node(
+			"text",
+			{ x: cx, y: cy + 24, "text-anchor": "middle", "font-size": 11 },
+			g,
+		);
 		const [dx, dy, anchor] = LABEL[LAYOUT[name][2]];
 		const label = node(
 			"text",
@@ -170,7 +206,7 @@ function drawArm() {
 			g,
 		);
 		label.textContent = name;
-		views[name] = { circle, value };
+		views[name] = { circle, value, peak, peakText };
 	}
 	drawColorbar();
 	return views;
@@ -207,6 +243,72 @@ const views = drawArm();
 let snapshot = null;
 let selected = "shoulder_lift";
 let lastMessage = 0;
+/** @type {Record<string, { t: number, load: number, usage: number }[]>} */
+const loadHistory = {};
+
+/** @param {Snapshot} snapshot */
+function record(snapshot) {
+	for (const [name, joint] of Object.entries(snapshot.joints)) {
+		loadHistory[name] ??= [];
+		const samples = loadHistory[name];
+		samples.push({ t: snapshot.t, load: joint.load ?? 0, usage: usage(joint) });
+		while (samples[0].t < snapshot.t - HISTORY_SECONDS) samples.shift();
+	}
+}
+
+/** @param {string} name */
+function peakUsage(name) {
+	return Math.max(
+		0,
+		...(loadHistory[name] ?? []).map((sample) => sample.usage),
+	);
+}
+
+// Signed load over the last 30 s, segments coloured by usage, with the
+// torque limit as dashed lines.
+/**
+ * @param {string} name
+ * @param {Joint} joint
+ */
+function drawSparkline(name, joint) {
+	const ctx = /** @type {CanvasRenderingContext2D} */ (
+		sparkline.getContext("2d")
+	);
+	const { width, height } = sparkline;
+	ctx.clearRect(0, 0, width, height);
+	const samples = loadHistory[name] ?? [];
+	const limit = torqueLimit(joint);
+	const scale = Math.max(limit, ...samples.map((s) => Math.abs(s.load))) * 1.1;
+	const end = samples.at(-1)?.t ?? 0;
+	/** @param {number} t */
+	const x = (t) => width - ((end - t) / HISTORY_SECONDS) * width;
+	/** @param {number} load */
+	const y = (load) => height / 2 - (load / scale) * (height / 2);
+	ctx.lineWidth = 2;
+	ctx.strokeStyle = "#444";
+	ctx.setLineDash([6, 6]);
+	for (const level of [limit, -limit]) {
+		ctx.beginPath();
+		ctx.moveTo(0, y(level));
+		ctx.lineTo(width, y(level));
+		ctx.stroke();
+	}
+	ctx.setLineDash([]);
+	ctx.strokeStyle = "#333";
+	ctx.beginPath();
+	ctx.moveTo(0, y(0));
+	ctx.lineTo(width, y(0));
+	ctx.stroke();
+	ctx.lineWidth = 3;
+	for (let i = 1; i < samples.length; i++) {
+		ctx.strokeStyle = viridis(samples[i].usage);
+		ctx.beginPath();
+		ctx.moveTo(x(samples[i - 1].t), y(samples[i - 1].load));
+		ctx.lineTo(x(samples[i].t), y(samples[i].load));
+		ctx.stroke();
+	}
+	caption.textContent = `Load, last ${HISTORY_SECONDS} s · peak ${Math.round(peakUsage(name) * 100)}% of limit · dashed: ±limit`;
+}
 
 /**
  * @param {number | null | undefined} value
@@ -267,7 +369,9 @@ function renderPanel() {
 			.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`)
 			.join("")}</table>`;
 	}
-	aside.innerHTML = `<h1>${selected}</h1><div class=meta>${meta}</div>${body}`;
+	panelHead.innerHTML = `<h1>${selected}</h1><div class=meta>${meta}</div>`;
+	panelBody.innerHTML = body;
+	if (joint) drawSparkline(selected, joint);
 }
 
 function render() {
@@ -281,13 +385,23 @@ function render() {
 		);
 		view.value.setAttribute("fill", fraction > 0.6 ? "#111" : "#fff");
 		view.value.textContent = joint ? `${Math.round(fraction * 100)}%` : "";
+		const peak = Math.min(1, peakUsage(name));
+		const circumference = 2 * Math.PI * PEAK_RADIUS;
+		view.peak.setAttribute("stroke", viridis(peak));
+		view.peak.setAttribute(
+			"stroke-dasharray",
+			`${peak * circumference} ${circumference}`,
+		);
+		view.peakText.setAttribute("fill", fraction > 0.6 ? "#111" : "#ccc");
+		view.peakText.textContent = joint ? `peak ${Math.round(peak * 100)}%` : "";
 	}
 	renderPanel();
 }
 
 const events = new EventSource("/events");
 events.onmessage = (event) => {
-	snapshot = JSON.parse(event.data);
+	snapshot = /** @type {Snapshot} */ (JSON.parse(event.data));
+	record(snapshot);
 	lastMessage = Date.now();
 	render();
 };

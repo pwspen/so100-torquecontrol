@@ -5,10 +5,11 @@ Usage:
     uv run main.py calibrate  # calibrate both arms (once)
     uv run main.py            # teleoperate, dashboard at http://127.0.0.1:8000/
     uv run main.py demo       # dashboard with a fake arm, no hardware needed
-Options for teleop / demo: --fps N, --port N, --no-dashboard
+Options for teleop / demo: --fps N, --port N, --no-dashboard, --log FILE.csv
 """
 
 import argparse
+import csv
 import json
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from serial.tools import list_ports
 
 from dashboard import Dashboard
 from demo import DemoBus
-from telemetry import Bus, Telemetry
+from telemetry import Bus, Telemetry, log_header, log_row
 
 CONFIG = Path(__file__).with_name("ports.json")
 BIN = Path(sys.executable).parent
@@ -109,6 +110,7 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--fps", type=int, default=60, help="control loop rate")
     parser.add_argument("--port", type=int, default=8000, help="dashboard port")
     parser.add_argument("--no-dashboard", action="store_true")
+    parser.add_argument("--log", type=Path, help="write every snapshot to this CSV")
     return parser.parse_args(argv)
 
 
@@ -119,6 +121,11 @@ def control_loop(
 ) -> None:
     """Run `step` (returns position, goal) at `args.fps`, publishing telemetry."""
     telemetry = Telemetry(bus)
+    log = args.log.open("w", newline="") if args.log else None
+    writer = csv.writer(log) if log else None
+    if writer:
+        writer.writerow(log_header(list(bus.motors)))
+        print(f"Logging to {args.log}")
     dashboard = None if args.no_dashboard else Dashboard(args.port)
     if dashboard:
         print(f"Dashboard: {dashboard.url}")
@@ -129,6 +136,8 @@ def control_loop(
             snapshot = telemetry.poll(*step())
             if dashboard:
                 dashboard.publish(snapshot)
+            if writer:
+                writer.writerow(log_row(snapshot))
             loads = " ".join(
                 f"{j.get('load', 0):6.1f}" for j in snapshot["joints"].values()
             )
@@ -139,6 +148,8 @@ def control_loop(
     finally:
         if dashboard:
             dashboard.close()
+        if log:
+            log.close()
 
 
 def teleop(argv: list[str]) -> None:
