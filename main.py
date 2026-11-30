@@ -6,7 +6,7 @@ Usage:
     uv run main.py            # teleoperate, dashboard at http://127.0.0.1:8000/
     uv run main.py demo       # dashboard with a fake arm, no hardware needed
 Options for teleop / demo: --fps N, --port N, --no-dashboard, --log FILE.csv,
-    --load-limit PCT (0 disables)
+    --load-limit PCT (0 disables), --grip-limit PCT; teleop only: --grip-overshoot PCT
 """
 
 import argparse
@@ -25,6 +25,7 @@ from serial.tools import list_ports
 
 from dashboard import Dashboard
 from demo import DemoBus
+from gripper import GRIPPER, overshoot
 from limiter import Limiter
 from telemetry import Bus, Telemetry, log_header, log_row
 
@@ -127,6 +128,17 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
         default=95,
         help="hold each joint under this %% of its torque limit, 0 disables",
     )
+    parser.add_argument(
+        "--grip-limit",
+        type=float,
+        help="grip force: hold the gripper under this %% instead of --load-limit",
+    )
+    parser.add_argument(
+        "--grip-overshoot",
+        type=float,
+        default=10,
+        help="let the follower gripper close this %% of its range past calibration",
+    )
     return parser.parse_args(argv)
 
 
@@ -141,7 +153,8 @@ def control_loop(
     `send` returns the goal actually sent. Telemetry is published every cycle.
     """
     telemetry = Telemetry(bus)
-    limiter = Limiter(args.load_limit / 100)
+    grip = {} if args.grip_limit is None else {GRIPPER: args.grip_limit / 100}
+    limiter = Limiter(args.load_limit / 100, grip)
     log = args.log.open("w", newline="") if args.log else None
     writer = csv.writer(log) if log else None
     if writer:
@@ -183,12 +196,13 @@ def teleop(argv: list[str]) -> None:
     robot.connect()
     leader.connect()
     try:
-        control_loop(
-            robot.bus,
-            lambda: (robot.get_observation(), leader.get_action()),
-            robot.send_action,
-            args,
-        )
+        with overshoot(robot.bus, args.grip_overshoot / 100):
+            control_loop(
+                robot.bus,
+                lambda: (robot.get_observation(), leader.get_action()),
+                robot.send_action,
+                args,
+            )
     finally:
         leader.disconnect()
         robot.disconnect()

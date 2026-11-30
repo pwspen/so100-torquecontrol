@@ -32,9 +32,13 @@ class Hold:
 
 
 class Limiter:
-    def __init__(self, target: float) -> None:
-        """`target` is the usage fraction to hold under, 0 disables limiting."""
-        self.target = target
+    def __init__(
+        self, max_usage: float, per_joint: Mapping[str, float] | None = None
+    ) -> None:
+        """Hold joints under `max_usage` (a fraction, 0 disables), or under their
+        own value in `per_joint`."""
+        self.max_usage = max_usage
+        self.per_joint = dict(per_joint or {})
         self.holds: dict[str, Hold] = {}
         self._goal: dict[str, float] = {}
 
@@ -46,29 +50,29 @@ class Limiter:
     ) -> dict[str, float]:
         """Goal to send, given positions, the leader's targets and last telemetry."""
         goal = dict(target)
-        if not self.target:
-            return goal
         for motor, joint in joints.items():
             key = f"{motor}.pos"
-            if key not in target or key not in position:
+            max_usage = self.per_joint.get(motor, self.max_usage)
+            if not max_usage or key not in target or key not in position:
+                self.holds.pop(motor, None)
                 continue
             pos = position[key]
             error = target[key] - pos
             lead = self._goal.get(key, target[key]) - pos
             hold = self.holds.get(motor)
             used = usage(joint)
-            if used > self.target:
+            if used > max_usage:
                 if hold is None and lead:
                     hold = self.holds[motor] = Hold(
                         1.0 if lead > 0 else -1.0, abs(lead)
                     )
                 if hold:
                     hold.lead = min(hold.lead, max(hold.direction * lead, 0.0)) * SHRINK
-            elif hold and used < self.target - HYSTERESIS:
+            elif hold and used < max_usage - HYSTERESIS:
                 hold.lead += RECOVER
             if hold and hold.direction * error > hold.lead:
                 error = hold.direction * hold.lead
-            elif hold and used < self.target - HYSTERESIS:
+            elif hold and used < max_usage - HYSTERESIS:
                 # The leader is back inside the cap, nothing left to hold.
                 del self.holds[motor]
             goal[key] = pos + error

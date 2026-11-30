@@ -1,7 +1,8 @@
 """A fake follower bus, so the dashboard can be tried without the arms plugged in.
 
 The fake leader sweeps every joint; the follower's elbow hits an obstacle at
-OBSTACLE degrees, so its load climbs until the limiter holds it back.
+OBSTACLE degrees and the gripper closes on an object at GRASP %, so their load
+climbs until the limiter holds them back.
 """
 
 import math
@@ -24,6 +25,8 @@ CONSTANT = {
     "Present_Voltage": 121,
 }
 OBSTACLE = 20.0  # elbow_flex can't go past this, in degrees
+TORQUE_LIMIT = {"gripper": 50.0}  # %, as lerobot sets it
+GRASP = 15.0  # the gripper can't close past this, in % open
 STIFFNESS = 8.0  # % load per degree of goal - position, like the servo's P loop
 FOLLOW = 0.3  # fraction of the remaining distance moved per cycle
 
@@ -44,14 +47,15 @@ class DemoBus:
         for i, name in enumerate(JOINTS):
             wave = self._wave(i, t)
             load = int(10 * self._load[name])
+            limit = int(10 * TORQUE_LIMIT.get(name, 100.0))
             values[name] = {
                 "Present_Load": load,
                 "Present_Current": abs(load) // 2,
                 "Present_Temperature": 30 + i * 3 + int(abs(wave) * 5),
                 "Present_Velocity": int(800 * self._wave(i, t + 0.5)),
-                "Torque_Limit": 500 if name == "gripper" else 1000,
-                "Max_Torque_Limit": 500 if name == "gripper" else 1000,
-                "Status": 32 if abs(load) >= 1000 else 0,  # saturated
+                "Torque_Limit": limit,
+                "Max_Torque_Limit": limit,
+                "Status": 32 if abs(load) >= limit else 0,  # saturated
             }.get(data_name, CONSTANT.get(data_name, 0))
         return values
 
@@ -70,8 +74,11 @@ class DemoBus:
             position += FOLLOW * (goal[key] - position)
             if name == "elbow_flex":
                 position = min(position, OBSTACLE)
+            elif name == "gripper":
+                position = max(position, GRASP)
             self._position[key] = position
             # The P loop pushes with the error left after moving; clipped like a servo.
             load = STIFFNESS * (goal[key] - position)
-            self._load[name] = max(-100.0, min(100.0, load))
+            limit = TORQUE_LIMIT.get(name, 100.0)
+            self._load[name] = max(-limit, min(limit, load))
         return goal

@@ -27,5 +27,6 @@ labels a held joint in orange and shows how far it's held back in the panel.
 
 A sudden big jump can still saturate a joint for a few cycles before the hold
 catches it. That's well short of the servo's overload delay. `--load-limit 0`
-turns the limiter off. `uv run main.py demo` puts a fake obstacle at 20° on the
+turns the limiter off. `--grip-limit` gives the gripper its own target, see
+[gripper.md](gripper.md). `uv run main.py demo` puts a fake obstacle at 20° on the
 elbow so you can watch it hold. Tests: `uv run python -m unittest limiter_test`.

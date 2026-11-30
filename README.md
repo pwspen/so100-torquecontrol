@@ -18,3 +18,5 @@ on lerobot's SO-100 classes (same calibration files as `lerobot-teleoperate`) so
 can also read servo load and health, see [telemetry.md](telemetry.md).
 It also keeps each follower joint under `--load-limit` % (default 95) of its torque
 limit so the servos' overload protection doesn't trip, see [limiter.md](limiter.md).
+The follower gripper can close past its calibrated end so it actually grips, with
+`--grip-limit` setting the force, see [gripper.md](gripper.md).
