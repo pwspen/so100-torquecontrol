@@ -3,16 +3,22 @@
 Usage:
     uv run main.py setup      # detect which USB port is leader / follower
     uv run main.py calibrate  # calibrate both arms (once)
-    uv run main.py            # teleoperate
+    uv run main.py            # teleoperate (--fps N)
 """
 
+import argparse
 import json
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from lerobot.robots.so_follower import SO100Follower, SO100FollowerConfig
+from lerobot.teleoperators.so_leader import SO100Leader, SO100LeaderConfig
+from lerobot.utils.robot_utils import precise_sleep
 from serial.tools import list_ports
+
+from telemetry import Telemetry
 
 CONFIG = Path(__file__).with_name("ports.json")
 BIN = Path(sys.executable).parent
@@ -75,10 +81,6 @@ def resolve_ports() -> tuple[str, str]:
     return ports[saved["follower"]], ports[saved["leader"]]
 
 
-def run(cmd: str, *args: str) -> None:
-    sys.exit(subprocess.call([str(BIN / cmd), *args]))
-
-
 def calibrate() -> None:
     follower, leader = resolve_ports()
     for args in (
@@ -98,17 +100,33 @@ def calibrate() -> None:
 
 
 def teleop() -> None:
-    follower, leader = resolve_ports()
-    run(
-        "lerobot-teleoperate",
-        "--robot.type=so100_follower",
-        f"--robot.port={follower}",
-        f"--robot.id={FOLLOWER_ID}",
-        "--teleop.type=so100_leader",
-        f"--teleop.port={leader}",
-        f"--teleop.id={LEADER_ID}",
-        *sys.argv[2:],
-    )
+    parser = argparse.ArgumentParser(prog="main.py teleop")
+    parser.add_argument("--fps", type=int, default=60, help="control loop rate")
+    args = parser.parse_args(sys.argv[2:])
+
+    follower_port, leader_port = resolve_ports()
+    robot = SO100Follower(SO100FollowerConfig(port=follower_port, id=FOLLOWER_ID))
+    leader = SO100Leader(SO100LeaderConfig(port=leader_port, id=LEADER_ID))
+    robot.connect()
+    leader.connect()
+    telemetry = Telemetry(robot.bus)
+    print("Teleoperating, Ctrl+C to stop.")
+    try:
+        while True:
+            start = time.perf_counter()
+            position = robot.get_observation()
+            goal = robot.send_action(leader.get_action())
+            snapshot = telemetry.poll(position, goal)
+            loads = " ".join(
+                f"{j.get('load', 0):6.1f}" for j in snapshot["joints"].values()
+            )
+            print(f"\r{snapshot['hz']:5.1f} Hz  load %: {loads}", end="", flush=True)
+            precise_sleep(1 / args.fps - (time.perf_counter() - start))
+    except KeyboardInterrupt:
+        print()
+    finally:
+        leader.disconnect()
+        robot.disconnect()
 
 
 def main() -> None:

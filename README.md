@@ -5,9 +5,10 @@ Teleoperate an SO-100 follower arm from an SO-100 leader arm with [LeRobot](http
 ```bash
 uv run main.py setup      # once: unplug the leader when asked, ports are saved to ports.json
 uv run main.py calibrate  # once per arm
-uv run main.py            # teleoperate (Ctrl+C to stop)
+uv run main.py            # teleoperate (Ctrl+C to stop), --fps N to change the loop rate
 ```
 
 Arms are identified by USB serial number, so replugging or swapping ports is fine.
-`ports.json` is machine-specific and not committed. Extra arguments after `teleop`
-are passed to `lerobot-teleoperate`.
+`ports.json` is machine-specific and not committed. Teleop runs its own loop
+on lerobot's SO-100 classes (same calibration files as `lerobot-teleoperate`) so it
+can also read servo load and health, see [telemetry.md](telemetry.md).
