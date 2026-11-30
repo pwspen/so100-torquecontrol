@@ -5,8 +5,9 @@ Usage:
     uv run main.py calibrate  # calibrate both arms (once)
     uv run main.py            # teleoperate, dashboard at http://127.0.0.1:8000/
     uv run main.py demo       # dashboard with a fake arm, no hardware needed
-Options for teleop / demo: --fps N, --port N, --no-dashboard, --log FILE.csv,
-    --load-limit PCT (0 disables), --grip-limit PCT; teleop only: --grip-overshoot PCT
+Options for teleop / demo: --fps N, --port N, --no-dashboard, --no-viewer,
+    --log FILE.csv, --load-limit PCT (0 disables), --grip-limit PCT;
+    teleop only: --grip-overshoot PCT
 """
 
 import argparse
@@ -28,6 +29,7 @@ from demo import DemoBus
 from gripper import GRIPPER, overshoot
 from limiter import Limiter
 from telemetry import Bus, Telemetry, log_header, log_row
+from viewer import Viewer
 
 CONFIG = Path(__file__).with_name("ports.json")
 BIN = Path(sys.executable).parent
@@ -121,6 +123,9 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--fps", type=int, default=60, help="control loop rate")
     parser.add_argument("--port", type=int, default=8000, help="dashboard port")
     parser.add_argument("--no-dashboard", action="store_true")
+    parser.add_argument(
+        "--no-viewer", action="store_true", help="skip the 3D view in the dashboard"
+    )
     parser.add_argument("--log", type=Path, help="write every snapshot to this CSV")
     parser.add_argument(
         "--load-limit",
@@ -142,6 +147,15 @@ def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def start_viewer(port: int) -> Viewer | None:
+    """The 3D view, on the two ports after the dashboard's, or None if it can't start."""
+    try:
+        return Viewer(port + 1, port + 2)
+    except OSError as error:
+        print(f"3D view unavailable ({error}), the dashboard runs without it.")
+        return None
+
+
 def control_loop(
     bus: Bus,
     read: Callable[[], tuple[dict[str, float], dict[str, float]]],
@@ -160,7 +174,10 @@ def control_loop(
     if writer:
         writer.writerow(log_header(list(bus.motors)))
         print(f"Logging to {args.log}")
-    dashboard = None if args.no_dashboard else Dashboard(args.port)
+    viewer = None if args.no_dashboard or args.no_viewer else start_viewer(args.port)
+    dashboard = (
+        None if args.no_dashboard else Dashboard(args.port, viewer and viewer.url)
+    )
     if dashboard:
         print(f"Dashboard: {dashboard.url}")
     print("Running, Ctrl+C to stop.")
@@ -172,6 +189,8 @@ def control_loop(
             snapshot = telemetry.poll(position, target, goal, limiter.holds)
             if dashboard:
                 dashboard.publish(snapshot)
+            if viewer:
+                viewer.publish(snapshot)
             if writer:
                 writer.writerow(log_row(snapshot))
             loads = " ".join(

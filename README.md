@@ -9,8 +9,9 @@ uv run main.py            # teleoperate (Ctrl+C to stop), --fps N to change the 
 uv run main.py demo       # dashboard with a fake arm, no hardware needed
 ```
 
-While teleoperating, a joint load dashboard runs at http://127.0.0.1:8000/, see
-[dashboard.md](dashboard.md).
+While teleoperating, a dashboard runs at http://127.0.0.1:8000/: a live 3D view of
+the follower (see [viewer.md](viewer.md)) and the load on each joint (see
+[dashboard.md](dashboard.md)).
 
 Arms are identified by USB serial number, so replugging or swapping ports is fine.
 `ports.json` is machine-specific and not committed. Teleop runs its own loop

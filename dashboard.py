@@ -4,6 +4,7 @@ The control loop calls `publish` every cycle; the stream sends the latest
 snapshot to each browser at most every `STREAM_INTERVAL` seconds.
 """
 
+import html
 import json
 import threading
 import time
@@ -13,14 +14,18 @@ from typing import Any
 
 SCRIPT = Path(__file__).with_name("dashboard.js")
 SHELL = (
-    b"<!doctype html><meta charset=utf-8><title>SO-100 joints</title>"
-    b"<body><script src=/dashboard.js></script>"
+    "<!doctype html><meta charset=utf-8><title>SO-100 follower</title>"
+    '<body data-viewer="{viewer}"><script src=/dashboard.js></script>'
 )
 STREAM_INTERVAL = 0.05
 
 
 class Dashboard:
-    def __init__(self, port: int, host: str = "127.0.0.1") -> None:
+    def __init__(
+        self, port: int, viewer_url: str | None = None, host: str = "127.0.0.1"
+    ) -> None:
+        """`viewer_url` is the 3D view to embed, if any."""
+        self._shell = SHELL.format(viewer=html.escape(viewer_url or "")).encode()
         self._data = b""
         self._version = 0
         self._published = 0.0
@@ -58,7 +63,7 @@ class Dashboard:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 if self.path == "/":
-                    self._send(SHELL, "text/html; charset=utf-8")
+                    self._send(dashboard._shell, "text/html; charset=utf-8")
                 elif self.path == "/dashboard.js":
                     self._send(SCRIPT.read_bytes(), "text/javascript; charset=utf-8")
                 elif self.path == "/events":

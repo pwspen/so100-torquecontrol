@@ -1,7 +1,6 @@
-// Joint dashboard: each follower joint is a circle coloured by |load| relative
-// to its torque limit, ringed by its peak over the last 30 s. Click a joint for
-// its load history and full register readout. A joint the load limiter is
-// holding back from the leader gets an orange label.
+// Follower dashboard: the 3D view from Rerun on the left, and on the right the
+// arm as a chain of servos from base to gripper. Each servo shows how hard it is
+// pushing; click one for its load history and readings.
 
 /**
  * @typedef {{ load?: number, current?: number, temperature?: number,
@@ -12,76 +11,74 @@
  *   overload_torque?: number, max_temperature?: number }} Joint
  * @typedef {{ t: number, hz: number, errors: number,
  *   joints: Record<string, Joint> }} Snapshot
+ * @typedef {{ row: HTMLElement, dot: HTMLElement, value: HTMLElement,
+ *   fill: HTMLElement, peak: HTMLElement, note: HTMLElement }} Row
  */
 
-const SVG = "http://www.w3.org/2000/svg";
-const RADIUS = 42;
-const LABEL_GAP = RADIUS + 16;
-const PEAK_RADIUS = RADIUS + 8;
 const HISTORY_SECONDS = 30;
-const LIMITED = "#f90";
-// Schematic side view, not forward kinematics.
-// Each joint: centre and which side its label goes, away from the links.
-/** @type {Record<string, [number, number, string]>} */
-const LAYOUT = {
-	shoulder_pan: [300, 420, "right"],
-	shoulder_lift: [300, 300, "right"],
-	elbow_flex: [210, 170, "left"],
-	wrist_flex: [380, 100, "above"],
-	wrist_roll: [490, 160, "right"],
-	gripper: [540, 270, "below"],
-};
-/** @type {Record<string, [number, number, string]>} */
-const LABEL = {
-	right: [LABEL_GAP, 5, "start"],
-	left: [-LABEL_GAP, 5, "end"],
-	above: [0, -LABEL_GAP + 6, "middle"],
-	below: [0, LABEL_GAP + 6, "middle"],
-};
-const VIRIDIS = [
-	[68, 1, 84],
-	[72, 40, 120],
-	[62, 74, 137],
-	[49, 104, 142],
-	[38, 130, 142],
-	[31, 158, 137],
-	[53, 183, 121],
-	[110, 206, 88],
-	[181, 222, 43],
-	[253, 231, 37],
+// Same stops as viewer.py, so the 3D servos match: idle, working, at limit.
+/** @type {[number, number[]][]} */
+const STOPS = [
+	[0, [90, 90, 90]],
+	[0.5, [240, 180, 40]],
+	[1, [230, 50, 50]],
 ];
+const HELD = "#f90";
+const ALARM = "#f55";
 
 document.head.insertAdjacentHTML(
 	"beforeend",
 	`<style>
-  body { margin: 0; display: flex; gap: 24px; padding: 24px; background: #111;
-         color: #ddd; font: 14px system-ui, sans-serif; }
-  svg { flex: 1 1 640px; max-width: 760px; }
-  aside { flex: 0 0 340px; }
+  body { margin: 0; height: 100vh; display: flex; background: #111; color: #ddd;
+         font: 14px system-ui, sans-serif; }
+  main { flex: 1; display: flex; }
+  main iframe { flex: 1; border: 0; }
+  main p { margin: auto; color: #777; }
+  aside { flex: 0 0 380px; overflow-y: auto; padding: 20px; box-sizing: border-box;
+          border-left: 1px solid #222; }
   h1 { font-size: 18px; margin: 0 0 4px; }
-  .meta { color: #888; margin-bottom: 16px; }
-  .stale { color: #e66; }
-  table { width: 100%; border-collapse: collapse; }
-  td { padding: 4px 0; border-bottom: 1px solid #222; }
+  .status { color: #888; margin-bottom: 16px; }
+  .status b { color: #5c5; }
+  .status b.off { color: ${ALARM}; }
+  .explain { color: #999; font-size: 13px; line-height: 1.4; margin-bottom: 6px; }
+  .scale { height: 8px; border-radius: 4px; margin-bottom: 4px; }
+  .ticks { display: flex; justify-content: space-between; color: #777;
+           font-size: 11px; margin-bottom: 18px; }
+  .servo { position: relative; padding: 0 0 14px 28px; cursor: pointer; }
+  .servo::before { content: ""; position: absolute; left: 8px; top: 18px;
+                   bottom: -2px; width: 2px; background: #333; }
+  .servo:last-child::before { display: none; }
+  .dot { position: absolute; left: 0; top: 3px; width: 14px; height: 14px;
+         border-radius: 50%; border: 2px solid #111; }
+  .servo.selected .dot { border-color: #fff; }
+  .line { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .value { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar { position: relative; height: 6px; background: #222; border-radius: 3px; }
+  .fill { height: 100%; border-radius: 3px; }
+  .peak { position: absolute; top: -3px; width: 2px; height: 12px; background: #ccc; }
+  .note { font-size: 12px; color: #888; margin-top: 3px; min-height: 15px; }
+  .details { padding: 10px 0 4px; cursor: default; }
+  canvas { width: 100%; height: 90px; background: #181818; border-radius: 4px; }
+  .caption { color: #777; font-size: 12px; margin: 2px 0 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 3px 0; border-bottom: 1px solid #1e1e1e; }
   td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
-  .alarm { color: #f55; font-weight: 600; }
-  .limited { color: #f90; font-weight: 600; }
-  .joint { cursor: pointer; }
-  .joint text { pointer-events: none; font-variant-numeric: tabular-nums; }
-  canvas { width: 340px; height: 110px; background: #181818; margin-bottom: 4px; }
-  .caption { color: #888; font-size: 12px; margin-bottom: 12px; }
 </style>`,
 );
 
 /** @param {number} fraction */
-function viridis(fraction) {
-	const x = Math.min(1, Math.max(0, fraction)) * (VIRIDIS.length - 1);
-	const i = Math.min(Math.floor(x), VIRIDIS.length - 2);
-	const f = x - i;
-	const rgb = VIRIDIS[i].map((c, k) =>
-		Math.round(c + (VIRIDIS[i + 1][k] - c) * f),
-	);
-	return `rgb(${rgb.join(",")})`;
+function loadColor(fraction) {
+	const x = Math.min(1, Math.max(0, fraction));
+	for (let i = 1; i < STOPS.length; i++) {
+		const [a, low] = STOPS[i - 1];
+		const [b, high] = STOPS[i];
+		if (x <= b) {
+			const f = (x - a) / (b - a);
+			const rgb = low.map((c, k) => Math.round(c + (high[k] - c) * f));
+			return `rgb(${rgb.join(",")})`;
+		}
+	}
+	return `rgb(${STOPS[STOPS.length - 1][1].join(",")})`;
 }
 
 // Effective torque limit in % of max torque: the lower of the live and EEPROM limits.
@@ -99,156 +96,91 @@ function usage(joint) {
 	return Math.abs(joint.load ?? 0) / torqueLimit(joint);
 }
 
+/** @param {string} name */
+function title(name) {
+	const words = name.replaceAll("_", " ");
+	return words[0].toUpperCase() + words.slice(1);
+}
+
 /**
- * @param {string} tag
- * @param {Record<string, string | number>} attrs
- * @param {Element | null} parent
+ * @param {number | null | undefined} value
+ * @param {string} unit
  */
-function node(tag, attrs = {}, parent = null) {
-	const el = document.createElementNS(SVG, tag);
-	for (const [key, value] of Object.entries(attrs))
-		el.setAttribute(key, String(value));
-	if (parent) parent.appendChild(el);
-	return el;
+function fmt(value, unit = "", digits = 1) {
+	return typeof value === "number" && Number.isFinite(value)
+		? `${value.toFixed(digits)}${unit}`
+		: "–";
 }
 
-const svg = node("svg", { viewBox: "0 0 640 520" });
-document.body.appendChild(svg);
-const aside = document.createElement("aside");
-document.body.appendChild(aside);
-aside.innerHTML =
-	"<div id=head></div><canvas width=680 height=220></canvas><div class=caption></div><div id=body></div>";
-const panelHead = /** @type {HTMLElement} */ (aside.querySelector("#head"));
-const panelBody = /** @type {HTMLElement} */ (aside.querySelector("#body"));
-const caption = /** @type {HTMLElement} */ (aside.querySelector(".caption"));
-const sparkline = /** @type {HTMLCanvasElement} */ (
-	aside.querySelector("canvas")
+/** @param {number} fraction */
+const percent = (fraction) => `${Math.round(fraction * 100)}%`;
+
+const viewer = document.body.dataset.viewer;
+document.body.innerHTML = `
+<main>${viewer ? `<iframe src="${viewer}"></iframe>` : "<p>3D view is off</p>"}</main>
+<aside>
+  <h1>SO-100 follower</h1>
+  <div class=status></div>
+  <div class=explain>Each dot is a servo, from the base up to the gripper. The bar
+    is how hard it's pushing, as a share of its torque limit; the white tick is
+    its peak over the last ${HISTORY_SECONDS} s. Same colours on the 3D arm.</div>
+  <div class=scale></div>
+  <div class=ticks><span>idle</span><span>working</span><span>at limit</span></div>
+  <div id=servos></div>
+</aside>`;
+const statusLine = /** @type {HTMLElement} */ (
+	document.querySelector(".status")
 );
+const servos = /** @type {HTMLElement} */ (document.querySelector("#servos"));
+/** @type {HTMLElement} */ (document.querySelector(".scale")).style.background =
+	`linear-gradient(to right, ${[0, 0.25, 0.5, 0.75, 1].map(loadColor).join(", ")})`;
 
-function drawArm() {
-	const names = Object.keys(LAYOUT);
-	node(
-		"rect",
-		{ x: 240, y: 480, width: 120, height: 20, rx: 4, fill: "#333" },
-		svg,
-	);
-	node(
-		"line",
-		{ x1: 300, y1: 480, x2: 300, y2: 420, stroke: "#555", "stroke-width": 10 },
-		svg,
-	);
-	for (let i = 1; i < names.length; i++) {
-		const [x1, y1] = LAYOUT[names[i - 1]];
-		const [x2, y2] = LAYOUT[names[i]];
-		node(
-			"line",
-			{
-				x1,
-				y1,
-				x2,
-				y2,
-				stroke: "#555",
-				"stroke-width": 10,
-				"stroke-linecap": "round",
-			},
-			svg,
-		);
-	}
-	/** @type {Record<string, { circle: SVGElement, value: SVGElement, peak: SVGElement, peakText: SVGElement, label: SVGElement }>} */
-	const views = {};
-	for (const name of names) {
-		const [cx, cy] = LAYOUT[name];
-		const g = node("g", { class: "joint" }, svg);
-		g.addEventListener("click", () => {
-			selected = name;
-			render();
-		});
-		// Peak ring: arc length and colour show the 30 s peak usage.
-		const peak = node(
-			"circle",
-			{
-				cx,
-				cy,
-				r: PEAK_RADIUS,
-				fill: "none",
-				"stroke-width": 6,
-				transform: `rotate(-90 ${cx} ${cy})`,
-			},
-			g,
-		);
-		const circle = node(
-			"circle",
-			{ cx, cy, r: RADIUS, stroke: "#111", "stroke-width": 4 },
-			g,
-		);
-		const value = node(
-			"text",
-			{
-				x: cx,
-				y: cy + 6,
-				"text-anchor": "middle",
-				"font-size": 18,
-				"font-weight": 600,
-			},
-			g,
-		);
-		const peakText = node(
-			"text",
-			{ x: cx, y: cy + 24, "text-anchor": "middle", "font-size": 11 },
-			g,
-		);
-		const [dx, dy, anchor] = LABEL[LAYOUT[name][2]];
-		const label = node(
-			"text",
-			{
-				x: cx + dx,
-				y: cy + dy,
-				"text-anchor": anchor,
-				fill: "#aaa",
-				"font-size": 13,
-			},
-			g,
-		);
-		label.textContent = name;
-		views[name] = { circle, value, peak, peakText, label };
-	}
-	drawColorbar();
-	return views;
-}
+const details = document.createElement("div");
+details.className = "details";
+details.innerHTML =
+	"<canvas width=680 height=180></canvas><div class=caption></div><table></table>";
+const sparkline = /** @type {HTMLCanvasElement} */ (
+	details.querySelector("canvas")
+);
+const caption = /** @type {HTMLElement} */ (details.querySelector(".caption"));
+const table = /** @type {HTMLElement} */ (details.querySelector("table"));
+details.addEventListener("click", (event) => event.stopPropagation());
 
-function drawColorbar() {
-	const defs = node("defs", {}, svg);
-	const gradient = node("linearGradient", { id: "viridis" }, defs);
-	VIRIDIS.forEach((_, i) => {
-		const f = i / (VIRIDIS.length - 1);
-		node("stop", { offset: `${f * 100}%`, "stop-color": viridis(f) }, gradient);
-	});
-	node(
-		"rect",
-		{ x: 20, y: 20, width: 160, height: 12, fill: "url(#viridis)" },
-		svg,
-	);
-	/** @type {[number, string, string][]} */
-	const ticks = [
-		[20, "0%", "start"],
-		[180, "100% of torque limit", "end"],
-	];
-	for (const [x, text, anchor] of ticks) {
-		node(
-			"text",
-			{ x, y: 48, fill: "#888", "font-size": 11, "text-anchor": anchor },
-			svg,
-		).textContent = text;
-	}
-}
-
-const views = drawArm();
 /** @type {Snapshot | null} */
 let snapshot = null;
-let selected = "shoulder_lift";
+/** @type {string | null} */
+let selected = null;
 let lastMessage = 0;
+/** @type {Record<string, Row>} */
+const rows = {};
 /** @type {Record<string, { t: number, load: number, usage: number }[]>} */
 const loadHistory = {};
+
+/** @param {string} name */
+function addRow(name) {
+	const row = document.createElement("div");
+	row.className = "servo";
+	row.innerHTML = `<div class=dot></div>
+    <div class=line><span>${title(name)}</span><span class=value></span></div>
+    <div class=bar><div class=fill></div><div class=peak></div></div>
+    <div class=note></div>`;
+	row.addEventListener("click", () => {
+		selected = selected === name ? null : name;
+		render();
+	});
+	servos.appendChild(row);
+	/** @param {string} selector */
+	const part = (selector) =>
+		/** @type {HTMLElement} */ (row.querySelector(selector));
+	rows[name] = {
+		row,
+		dot: part(".dot"),
+		value: part(".value"),
+		fill: part(".fill"),
+		peak: part(".peak"),
+		note: part(".note"),
+	};
+}
 
 /** @param {Snapshot} snapshot */
 function record(snapshot) {
@@ -262,10 +194,23 @@ function record(snapshot) {
 
 /** @param {string} name */
 function peakUsage(name) {
-	return Math.max(
-		0,
-		...(loadHistory[name] ?? []).map((sample) => sample.usage),
-	);
+	return Math.max(0, ...(loadHistory[name] ?? []).map((s) => s.usage));
+}
+
+/**
+ * Why a servo needs attention, in words.
+ * @param {string} name
+ * @param {Joint} joint
+ */
+function note(name, joint) {
+	const unit = name === "gripper" ? "%" : "°";
+	if (joint.alarms?.length)
+		return `<span style="color:${ALARM}">Alarm: ${joint.alarms.join(", ")}</span>`;
+	if (joint.limited) {
+		const gap = (joint.target ?? Number.NaN) - (joint.goal ?? Number.NaN);
+		return `<span style="color:${HELD}">Held ${fmt(Math.abs(gap), unit)} short of the leader to stay under the load limit</span>`;
+	}
+	return "";
 }
 
 // Signed load over the last 30 s, segments coloured by usage, with the
@@ -289,7 +234,7 @@ function drawSparkline(name, joint) {
 	/** @param {number} load */
 	const y = (load) => height / 2 - (load / scale) * (height / 2);
 	ctx.lineWidth = 2;
-	ctx.strokeStyle = "#444";
+	ctx.strokeStyle = "#555";
 	ctx.setLineDash([6, 6]);
 	for (const level of [limit, -limit]) {
 		ctx.beginPath();
@@ -305,23 +250,13 @@ function drawSparkline(name, joint) {
 	ctx.stroke();
 	ctx.lineWidth = 3;
 	for (let i = 1; i < samples.length; i++) {
-		ctx.strokeStyle = viridis(samples[i].usage);
+		ctx.strokeStyle = loadColor(samples[i].usage);
 		ctx.beginPath();
 		ctx.moveTo(x(samples[i - 1].t), y(samples[i - 1].load));
 		ctx.lineTo(x(samples[i].t), y(samples[i].load));
 		ctx.stroke();
 	}
-	caption.textContent = `Load, last ${HISTORY_SECONDS} s · peak ${Math.round(peakUsage(name) * 100)}% of limit · dashed: ±limit`;
-}
-
-/**
- * @param {number | null | undefined} value
- * @param {string} unit
- */
-function fmt(value, unit = "", digits = 1) {
-	return typeof value === "number" && Number.isFinite(value)
-		? `${value.toFixed(digits)}${unit}`
-		: "–";
+	caption.textContent = `Load over the last ${HISTORY_SECONDS} s, up is one direction and down the other. Dashed: torque limit.`;
 }
 
 /**
@@ -329,86 +264,61 @@ function fmt(value, unit = "", digits = 1) {
  * @param {Joint} joint
  * @returns {[string, string][]}
  */
-function rows(name, joint) {
-	const angle = name === "gripper" ? "%" : "°";
+function readings(name, joint) {
+	const unit = name === "gripper" ? "% open" : "°";
 	return [
-		["Load", fmt(joint.load, " %")],
-		["Torque usage", fmt(usage(joint) * 100, " %")],
-		[
-			"Torque limit",
-			`${fmt(joint.torque_limit, " %", 0)} (max ${fmt(joint.max_torque_limit, " %", 0)})`,
-		],
-		["Overload torque", fmt(joint.overload_torque, " %", 0)],
-		["Position", fmt(joint.position, angle)],
-		["Leader target", fmt(joint.target, angle)],
-		["Goal", fmt(joint.goal, angle)],
-		[
-			"Held back",
-			joint.limited
-				? `<span class=limited>${fmt((joint.target ?? NaN) - (joint.goal ?? NaN), angle)}</span>`
-				: "–",
-		],
-		[
-			"Tracking error",
-			fmt((joint.goal ?? NaN) - (joint.position ?? NaN), angle),
-		],
-		["Velocity", fmt(joint.velocity, " steps/s", 0)],
+		["Leader is at", fmt(joint.target, unit)],
+		["Sent to servo", fmt(joint.goal, unit)],
+		["Servo is at", fmt(joint.position, unit)],
+		["Load", `${fmt(joint.load, "%")} of max torque`],
+		["Torque limit", `${fmt(torqueLimit(joint), "%", 0)} of max torque`],
 		[
 			"Current",
-			`${fmt(joint.current, " mA", 0)} / ${fmt(joint.protection_current, " mA", 0)}`,
+			`${fmt(joint.current, " mA", 0)} (cuts out at ${fmt(joint.protection_current, " mA", 0)})`,
 		],
 		[
 			"Temperature",
-			`${fmt(joint.temperature, " °C", 0)} / ${fmt(joint.max_temperature, " °C", 0)}`,
+			`${fmt(joint.temperature, " °C", 0)} (cuts out at ${fmt(joint.max_temperature, " °C", 0)})`,
 		],
 		["Voltage", fmt(joint.voltage, " V")],
+		["Speed", fmt(joint.velocity, " steps/s", 0)],
 	];
 }
 
-function renderPanel() {
-	const stale = Date.now() - lastMessage > 1500;
-	const meta = snapshot
-		? `${fmt(snapshot.hz, " Hz")} · ${snapshot.errors} read errors${stale ? " · <span class=stale>no data</span>" : ""}`
-		: "<span class=stale>waiting for data…</span>";
-	const joint = snapshot?.joints[selected];
-	let body = "";
-	if (joint) {
-		const alarms = joint.alarms?.length
-			? `<p class=alarm>Alarm: ${joint.alarms.join(", ")}</p>`
-			: "";
-		body = `${alarms}<table>${rows(selected, joint)
-			.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`)
-			.join("")}</table>`;
-	}
-	panelHead.innerHTML = `<h1>${selected}</h1><div class=meta>${meta}</div>`;
-	panelBody.innerHTML = body;
-	if (joint) drawSparkline(selected, joint);
+function renderStatus() {
+	const live = Date.now() - lastMessage < 1500;
+	const errors = snapshot?.errors
+		? ` · ${snapshot.errors} failed servo reads`
+		: "";
+	statusLine.innerHTML = live
+		? `<b>●</b> live · ${fmt(snapshot?.hz, " Hz")} control loop${errors}`
+		: `<b class=off>●</b> ${snapshot ? "no data, is teleop still running?" : "waiting for data…"}`;
 }
 
 function render() {
-	for (const [name, view] of Object.entries(views)) {
-		const joint = snapshot?.joints[name];
-		const fraction = joint ? usage(joint) : 0;
-		view.circle.setAttribute("fill", joint ? viridis(fraction) : "#333");
-		view.circle.setAttribute(
-			"stroke",
-			name === selected ? "#fff" : joint?.alarms?.length ? "#f33" : "#111",
-		);
-		view.value.setAttribute("fill", fraction > 0.6 ? "#111" : "#fff");
-		view.value.textContent = joint ? `${Math.round(fraction * 100)}%` : "";
-		const peak = Math.min(1, peakUsage(name));
-		const circumference = 2 * Math.PI * PEAK_RADIUS;
-		view.peak.setAttribute("stroke", viridis(peak));
-		view.peak.setAttribute(
-			"stroke-dasharray",
-			`${peak * circumference} ${circumference}`,
-		);
-		view.peakText.setAttribute("fill", fraction > 0.6 ? "#111" : "#ccc");
-		view.peakText.textContent = joint ? `peak ${Math.round(peak * 100)}%` : "";
-		view.label.setAttribute("fill", joint?.limited ? LIMITED : "#aaa");
-		view.label.textContent = joint?.limited ? `${name} · held` : name;
+	for (const [name, joint] of Object.entries(snapshot?.joints ?? {})) {
+		if (!rows[name]) addRow(name);
+		const view = rows[name];
+		const used = usage(joint);
+		const color = loadColor(used);
+		view.row.classList.toggle("selected", name === selected);
+		view.dot.style.background = color;
+		view.value.textContent = percent(used);
+		view.fill.style.width = `${Math.min(1, used) * 100}%`;
+		view.fill.style.background = color;
+		view.peak.style.left = `calc(${Math.min(1, peakUsage(name)) * 100}% - 1px)`;
+		view.peak.title = `peak ${percent(peakUsage(name))} in the last ${HISTORY_SECONDS} s`;
+		view.note.innerHTML = note(name, joint);
 	}
-	renderPanel();
+	const joint = selected ? snapshot?.joints[selected] : null;
+	if (selected && joint) {
+		rows[selected].row.appendChild(details);
+		drawSparkline(selected, joint);
+		table.innerHTML = readings(selected, joint)
+			.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`)
+			.join("");
+	} else details.remove();
+	renderStatus();
 }
 
 const events = new EventSource("/events");
@@ -418,5 +328,5 @@ events.onmessage = (event) => {
 	lastMessage = Date.now();
 	render();
 };
-setInterval(renderPanel, 1000);
+setInterval(renderStatus, 1000);
 render();
