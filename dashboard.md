@@ -25,3 +25,6 @@ registers are blank until first read.
 `dashboard.py` streams snapshots over Server-Sent Events at most 20 times a second;
 `dashboard.js` builds the whole page, since the repo only holds Python/JS sources.
 Standard library only, bound to localhost.
+
+The **Settings** form under the servos changes the loop rate, load limit and grip
+limit while teleop runs, see [settings.md](settings.md).

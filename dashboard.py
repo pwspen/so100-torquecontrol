@@ -1,4 +1,5 @@
-"""Serve the joint dashboard: a static page plus a Server-Sent Events stream.
+"""Serve the joint dashboard: a static page, a Server-Sent Events stream, and
+`POST /settings` to change teleop settings live.
 
 The control loop calls `publish` every cycle; the stream sends the latest
 snapshot to each browser at most every `STREAM_INTERVAL` seconds.
@@ -12,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from settings import LiveSettings
+
 SCRIPT = Path(__file__).with_name("dashboard.js")
 SHELL = (
     "<!doctype html><meta charset=utf-8><title>SO-100 follower</title>"
@@ -22,9 +25,14 @@ STREAM_INTERVAL = 0.05
 
 class Dashboard:
     def __init__(
-        self, port: int, viewer_url: str | None = None, host: str = "127.0.0.1"
+        self,
+        port: int,
+        settings: LiveSettings,
+        viewer_url: str | None = None,
+        host: str = "127.0.0.1",
     ) -> None:
         """`viewer_url` is the 3D view to embed, if any."""
+        self.settings = settings
         self._shell = SHELL.format(viewer=html.escape(viewer_url or "")).encode()
         self._data = b""
         self._version = 0
@@ -71,8 +79,24 @@ class Dashboard:
                 else:
                     self.send_error(404)
 
-            def _send(self, body: bytes, content_type: str) -> None:
-                self.send_response(200)
+            def do_POST(self) -> None:
+                if self.path != "/settings":
+                    self.send_error(404)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", 0))
+                    changes = json.loads(self.rfile.read(length))
+                    if not isinstance(changes, dict):
+                        raise TypeError("expected a JSON object")
+                    updated = dashboard.settings.update(changes)
+                except (ValueError, TypeError) as error:  # ValueError includes bad JSON
+                    body = json.dumps({"error": str(error)}).encode()
+                    self._send(body, "application/json", 400)
+                    return
+                self._send(json.dumps(updated.to_dict()).encode(), "application/json")
+
+            def _send(self, body: bytes, content_type: str, code: int = 200) -> None:
+                self.send_response(code)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")

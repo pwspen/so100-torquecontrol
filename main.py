@@ -28,6 +28,7 @@ from dashboard import Dashboard
 from demo import DemoBus
 from gripper import GRIPPER, overshoot
 from limiter import Limiter
+from settings import LiveSettings, Settings
 from telemetry import Bus, Telemetry, log_header, log_row
 from viewer import Viewer
 
@@ -162,13 +163,14 @@ def control_loop(
     send: Callable[[dict[str, float]], dict[str, float]],
     args: argparse.Namespace,
 ) -> None:
-    """At `args.fps`: `read` position and leader target, limit, `send` the goal.
+    """Each cycle: `read` position and leader target, limit, `send` the goal.
 
     `send` returns the goal actually sent. Telemetry is published every cycle.
+    Rate and limits come from `settings`, which the dashboard can change.
     """
     telemetry = Telemetry(bus)
-    grip = {} if args.grip_limit is None else {GRIPPER: args.grip_limit / 100}
-    limiter = Limiter(args.load_limit / 100, grip)
+    settings = LiveSettings(Settings(args.fps, args.load_limit, args.grip_limit))
+    limiter = Limiter(0)
     log = args.log.open("w", newline="") if args.log else None
     writer = csv.writer(log) if log else None
     if writer:
@@ -176,7 +178,9 @@ def control_loop(
         print(f"Logging to {args.log}")
     viewer = None if args.no_dashboard or args.no_viewer else start_viewer(args.port)
     dashboard = (
-        None if args.no_dashboard else Dashboard(args.port, viewer and viewer.url)
+        None
+        if args.no_dashboard
+        else Dashboard(args.port, settings, viewer and viewer.url)
     )
     if dashboard:
         print(f"Dashboard: {dashboard.url}")
@@ -184,9 +188,17 @@ def control_loop(
     try:
         while True:
             start = time.perf_counter()
+            current = settings.current
+            limiter.max_usage = current.load_limit / 100
+            limiter.per_joint = (
+                {}
+                if current.grip_limit is None
+                else {GRIPPER: current.grip_limit / 100}
+            )
             position, target = read()
             goal = send(limiter.limit(position, target, telemetry.joints))
             snapshot = telemetry.poll(position, target, goal, limiter.holds)
+            snapshot["settings"] = current.to_dict()
             if dashboard:
                 dashboard.publish(snapshot)
             if viewer:
@@ -197,7 +209,7 @@ def control_loop(
                 f"{j.get('load', 0):6.1f}" for j in snapshot["joints"].values()
             )
             print(f"\r{snapshot['hz']:5.1f} Hz  load %: {loads}", end="", flush=True)
-            precise_sleep(1 / args.fps - (time.perf_counter() - start))
+            precise_sleep(1 / current.fps - (time.perf_counter() - start))
     except KeyboardInterrupt:
         print()
     finally:

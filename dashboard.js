@@ -10,9 +10,12 @@
  *   max_torque_limit?: number, protection_current?: number,
  *   overload_torque?: number, max_temperature?: number }} Joint
  * @typedef {{ t: number, hz: number, errors: number,
- *   joints: Record<string, Joint> }} Snapshot
+ *   joints: Record<string, Joint>, settings?: Settings }} Snapshot
+ * @typedef {{ fps: number, load_limit: number,
+ *   grip_limit: number | null }} Settings
  * @typedef {{ row: HTMLElement, dot: HTMLElement, value: HTMLElement,
- *   fill: HTMLElement, peak: HTMLElement, note: HTMLElement }} Row
+ *   fill: HTMLElement, peak: HTMLElement, limit: HTMLElement,
+ *   note: HTMLElement }} Row
  */
 
 const HISTORY_SECONDS = 30;
@@ -55,7 +58,17 @@ document.head.insertAdjacentHTML(
   .value { font-weight: 600; font-variant-numeric: tabular-nums; }
   .bar { position: relative; height: 6px; background: #222; border-radius: 3px; }
   .fill { height: 100%; border-radius: 3px; }
-  .peak { position: absolute; top: -3px; width: 2px; height: 12px; background: #ccc; }
+  .peak, .limit { position: absolute; top: -3px; width: 2px; height: 12px;
+                  background: #ccc; }
+  .limit { background: ${HELD}; }
+  h2 { font-size: 15px; margin: 24px 0 10px; }
+  label { display: block; margin-bottom: 12px; }
+  label input { width: 64px; margin: 0 4px 0 8px; background: #1b1b1b; color: #ddd;
+                border: 1px solid #333; border-radius: 4px; padding: 3px 6px; }
+  label small { display: block; color: #888; font-size: 12px; margin-top: 3px; }
+  button { background: #2a5bd7; color: #fff; border: 0; border-radius: 4px;
+           padding: 6px 16px; font: inherit; cursor: pointer; }
+  .saved { margin-left: 10px; font-size: 13px; color: #888; }
   .note { font-size: 12px; color: #888; margin-top: 3px; min-height: 15px; }
   .details { padding: 10px 0 4px; cursor: default; }
   canvas { width: 100%; height: 90px; background: #181818; border-radius: 4px; }
@@ -123,10 +136,27 @@ document.body.innerHTML = `
   <div class=status></div>
   <div class=explain>Each dot is a servo, from the base up to the gripper. The bar
     is how hard it's pushing, as a share of its torque limit; the white tick is
-    its peak over the last ${HISTORY_SECONDS} s. Same colours on the 3D arm.</div>
+    its peak over the last ${HISTORY_SECONDS} s, and the <span style="color:${HELD}">orange
+    tick</span> the load limit, where it stops following the leader. Same colours
+    on the 3D arm.</div>
   <div class=scale></div>
   <div class=ticks><span>idle</span><span>working</span><span>at limit</span></div>
   <div id=servos></div>
+  <h2>Settings</h2>
+  <form>
+    <label>Control loop rate<input name=fps type=number min=1 max=200 step=1>Hz
+      <small>How many times a second the follower is sent the leader's position.</small></label>
+    <label>Load limit<input name=load_limit type=number min=0 max=100 step=1>%
+      <small>A joint stops following the leader before it pushes harder than this
+        share of its torque limit, so the servo doesn't overload. 0 turns this off.</small></label>
+    <label>Grip limit<input name=grip_limit type=number min=0 max=100 step=1
+        placeholder=same>%
+      <small>The gripper's own load limit, i.e. how hard it squeezes. Empty uses
+        the load limit.</small></label>
+    <button>Update</button><span class=saved></span>
+  </form>
+  <div class=explain>Changes apply on the next control cycle and last until teleop
+    restarts; the command line sets the starting values.</div>
 </aside>`;
 const statusLine = /** @type {HTMLElement} */ (
 	document.querySelector(".status")
@@ -162,7 +192,7 @@ function addRow(name) {
 	row.className = "servo";
 	row.innerHTML = `<div class=dot></div>
     <div class=line><span>${title(name)}</span><span class=value></span></div>
-    <div class=bar><div class=fill></div><div class=peak></div></div>
+    <div class=bar><div class=fill></div><div class=limit></div><div class=peak></div></div>
     <div class=note></div>`;
 	row.addEventListener("click", () => {
 		selected = selected === name ? null : name;
@@ -178,6 +208,7 @@ function addRow(name) {
 		value: part(".value"),
 		fill: part(".fill"),
 		peak: part(".peak"),
+		limit: part(".limit"),
 		note: part(".note"),
 	};
 }
@@ -308,6 +339,10 @@ function render() {
 		view.fill.style.background = color;
 		view.peak.style.left = `calc(${Math.min(1, peakUsage(name)) * 100}% - 1px)`;
 		view.peak.title = `peak ${percent(peakUsage(name))} in the last ${HISTORY_SECONDS} s`;
+		const limit = loadLimit(name);
+		view.limit.style.display = limit ? "" : "none";
+		view.limit.style.left = `calc(${limit}% - 1px)`;
+		view.limit.title = `load limit ${limit}%`;
 		view.note.innerHTML = note(name, joint);
 	}
 	const joint = selected ? snapshot?.joints[selected] : null;
@@ -321,12 +356,68 @@ function render() {
 	renderStatus();
 }
 
+// Load limit in % for a joint from the current settings, 0 if off.
+/** @param {string} name */
+function loadLimit(name) {
+	const settings = snapshot?.settings;
+	if (!settings) return 0;
+	if (name === "gripper" && settings.grip_limit !== null)
+		return settings.grip_limit;
+	return settings.load_limit;
+}
+
+const form = /** @type {HTMLFormElement} */ (document.querySelector("form"));
+const saved = /** @type {HTMLElement} */ (document.querySelector(".saved"));
+// While the person is editing, incoming snapshots don't overwrite the form.
+let editing = false;
+
+/** @param {string} name */
+const input = (name) =>
+	/** @type {HTMLInputElement} */ (form.elements.namedItem(name));
+
+function fillForm() {
+	const settings = snapshot?.settings;
+	if (editing || !settings) return;
+	input("fps").value = String(settings.fps);
+	input("load_limit").value = String(settings.load_limit);
+	input("grip_limit").value =
+		settings.grip_limit === null ? "" : String(settings.grip_limit);
+}
+
+form.addEventListener("input", () => {
+	editing = true;
+	saved.style.color = "#888";
+	saved.textContent = "not applied yet";
+});
+form.addEventListener("submit", async (event) => {
+	event.preventDefault();
+	const grip = input("grip_limit").value;
+	const response = await fetch("/settings", {
+		method: "POST",
+		body: JSON.stringify({
+			fps: Number(input("fps").value),
+			load_limit: Number(input("load_limit").value),
+			grip_limit: grip === "" ? null : Number(grip),
+		}),
+	}).catch(() => null);
+	const result = response ? await response.json() : { error: "no connection" };
+	if (response?.ok) {
+		editing = false;
+		saved.style.color = "#5c5";
+		saved.textContent = "applied";
+	} else {
+		saved.style.color = ALARM;
+		saved.textContent = result.error;
+	}
+});
+
 const events = new EventSource("/events");
-events.onmessage = (event) => {
+events.onmessage = (/** @type {MessageEvent} */ event) => {
 	snapshot = /** @type {Snapshot} */ (JSON.parse(event.data));
 	record(snapshot);
 	lastMessage = Date.now();
 	render();
+	fillForm();
 };
 setInterval(renderStatus, 1000);
 render();
