@@ -26,5 +26,6 @@ right-drag to pan. `--no-viewer` turns it off.
   sits offset, fix its entry there. `GRIPPER_RANGE` does the same for the jaw.
 - **Load:** the servo that drives each joint (the last visual mesh of the joint's
   parent link) is tinted by load, in 5 % steps, with the dashboard's `loadColor`.
+  Everything else is drawn at `OPACITY` (50 %), so the servos show through.
 
 This view shows only the follower, not the leader.

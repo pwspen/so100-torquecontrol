@@ -17,6 +17,8 @@
 const THREE_URL = "/three/three.module.js";
 const STL_URL = "/three/addons/STLLoader.js";
 const CONTROLS_URL = "/three/addons/OrbitControls.js";
+// Of everything but the servos, so their load colour always shows through.
+const OPACITY = 0.5;
 
 /**
  * Build the arm in `container`, or return null if the dashboard has no model.
@@ -53,6 +55,8 @@ export async function createViewer(container) {
 	const links = {};
 	/** @type {Record<string, any>} the material of the last visual, by link */
 	const servos = {};
+	/** @type {any[]} */
+	const materials = [];
 	await Promise.all(
 		Object.entries(model.links).map(async ([name, visuals]) => {
 			const link = new THREE.Group();
@@ -60,6 +64,7 @@ export async function createViewer(container) {
 			for (const visual of visuals) {
 				const material = new THREE.MeshStandardMaterial({ roughness: 0.6 });
 				material.color.setRGB(...visual.color, THREE.SRGBColorSpace);
+				materials.push(material);
 				const mesh = new THREE.Mesh(
 					await loader.loadAsync(`/model/${visual.mesh}`),
 					material,
@@ -90,6 +95,14 @@ export async function createViewer(container) {
 			axis: new THREE.Vector3(...joint.axis).normalize(),
 		};
 		tinted[joint.name] = servos[joint.parent];
+	}
+	const opaque = new Set(Object.values(tinted));
+	for (const material of materials) {
+		if (opaque.has(material)) continue;
+		material.transparent = true;
+		material.opacity = OPACITY;
+		// So see-through parts never hide a servo behind them.
+		material.depthWrite = false;
 	}
 
 	// Fixed, in metres, so the whole reach of the arm stays in view.
