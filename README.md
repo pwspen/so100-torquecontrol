@@ -6,7 +6,11 @@ Teleoperate an SO-100 follower arm from an SO-100 leader arm with [LeRobot](http
 uv run main.py setup      # once: unplug the leader when asked, ports are saved to ports.json
 uv run main.py calibrate  # once per arm
 uv run main.py            # teleoperate (Ctrl+C to stop), --fps N to change the loop rate
+uv run main.py demo       # dashboard with a fake arm, no hardware needed
 ```
+
+While teleoperating, a joint load dashboard runs at http://127.0.0.1:8000/, see
+[dashboard.md](dashboard.md).
 
 Arms are identified by USB serial number, so replugging or swapping ports is fine.
 `ports.json` is machine-specific and not committed. Teleop runs its own loop

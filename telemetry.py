@@ -7,9 +7,8 @@ per cycle in rotation.
 """
 
 import time
-from typing import Any
-
-from lerobot.motors import SerialMotorsBus
+from collections.abc import Mapping
+from typing import Any, Protocol
 
 # Register -> (snapshot key, scale to engineering units).
 FAST = {"Present_Load": ("load", 0.1)}  # % of max torque, signed by direction
@@ -36,6 +35,17 @@ STATUS_BITS = {
 }
 
 
+class Bus(Protocol):
+    """The part of lerobot's `SerialMotorsBus` telemetry needs."""
+
+    @property
+    def motors(self) -> Mapping[str, Any]: ...
+
+    def sync_read(
+        self, data_name: str, *, normalize: bool = True
+    ) -> dict[str, Any]: ...
+
+
 def _rounded(value: float | None) -> float | None:
     return None if value is None else round(value, 2)
 
@@ -48,12 +58,13 @@ def alarms(status: float | None) -> list[str]:
 
 
 class Telemetry:
-    def __init__(self, bus: SerialMotorsBus) -> None:
+    def __init__(self, bus: Bus) -> None:
         self.bus = bus
         self.joints: dict[str, dict[str, Any]] = {motor: {} for motor in bus.motors}
         self._slow = list(SLOW)
         self._next = 0
         self._last = time.perf_counter()
+        self._hz = 0.0
         self.errors = 0
         for register, (key, scale) in LIMITS.items():
             self._read(register, key, scale)
@@ -84,10 +95,12 @@ class Telemetry:
             joint["alarms"] = alarms(joint.get("status"))
 
         now = time.perf_counter()
-        hz, self._last = 1 / max(now - self._last, 1e-6), now
+        # Smoothed loop rate, so the readout is legible.
+        self._hz += 0.05 * (1 / max(now - self._last, 1e-6) - self._hz)
+        self._last = now
         return {
             "t": time.time(),
-            "hz": round(hz, 1),
+            "hz": round(self._hz, 1),
             "errors": self.errors,
             "joints": self.joints,
         }

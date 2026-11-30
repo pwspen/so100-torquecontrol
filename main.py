@@ -3,7 +3,9 @@
 Usage:
     uv run main.py setup      # detect which USB port is leader / follower
     uv run main.py calibrate  # calibrate both arms (once)
-    uv run main.py            # teleoperate (--fps N)
+    uv run main.py            # teleoperate, dashboard at http://127.0.0.1:8000/
+    uv run main.py demo       # dashboard with a fake arm, no hardware needed
+Options for teleop / demo: --fps N, --port N, --no-dashboard
 """
 
 import argparse
@@ -11,6 +13,7 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from lerobot.robots.so_follower import SO100Follower, SO100FollowerConfig
@@ -18,7 +21,9 @@ from lerobot.teleoperators.so_leader import SO100Leader, SO100LeaderConfig
 from lerobot.utils.robot_utils import precise_sleep
 from serial.tools import list_ports
 
-from telemetry import Telemetry
+from dashboard import Dashboard
+from demo import DemoBus
+from telemetry import Bus, Telemetry
 
 CONFIG = Path(__file__).with_name("ports.json")
 BIN = Path(sys.executable).parent
@@ -99,24 +104,31 @@ def calibrate() -> None:
             sys.exit(code)
 
 
-def teleop() -> None:
-    parser = argparse.ArgumentParser(prog="main.py teleop")
+def loop_args(command: str, argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog=f"main.py {command}")
     parser.add_argument("--fps", type=int, default=60, help="control loop rate")
-    args = parser.parse_args(sys.argv[2:])
+    parser.add_argument("--port", type=int, default=8000, help="dashboard port")
+    parser.add_argument("--no-dashboard", action="store_true")
+    return parser.parse_args(argv)
 
-    follower_port, leader_port = resolve_ports()
-    robot = SO100Follower(SO100FollowerConfig(port=follower_port, id=FOLLOWER_ID))
-    leader = SO100Leader(SO100LeaderConfig(port=leader_port, id=LEADER_ID))
-    robot.connect()
-    leader.connect()
-    telemetry = Telemetry(robot.bus)
-    print("Teleoperating, Ctrl+C to stop.")
+
+def control_loop(
+    bus: Bus,
+    step: Callable[[], tuple[dict[str, float], dict[str, float]]],
+    args: argparse.Namespace,
+) -> None:
+    """Run `step` (returns position, goal) at `args.fps`, publishing telemetry."""
+    telemetry = Telemetry(bus)
+    dashboard = None if args.no_dashboard else Dashboard(args.port)
+    if dashboard:
+        print(f"Dashboard: {dashboard.url}")
+    print("Running, Ctrl+C to stop.")
     try:
         while True:
             start = time.perf_counter()
-            position = robot.get_observation()
-            goal = robot.send_action(leader.get_action())
-            snapshot = telemetry.poll(position, goal)
+            snapshot = telemetry.poll(*step())
+            if dashboard:
+                dashboard.publish(snapshot)
             loads = " ".join(
                 f"{j.get('load', 0):6.1f}" for j in snapshot["joints"].values()
             )
@@ -125,16 +137,45 @@ def teleop() -> None:
     except KeyboardInterrupt:
         print()
     finally:
+        if dashboard:
+            dashboard.close()
+
+
+def teleop(argv: list[str]) -> None:
+    args = loop_args("teleop", argv)
+    follower_port, leader_port = resolve_ports()
+    robot = SO100Follower(SO100FollowerConfig(port=follower_port, id=FOLLOWER_ID))
+    leader = SO100Leader(SO100LeaderConfig(port=leader_port, id=LEADER_ID))
+    robot.connect()
+    leader.connect()
+    try:
+        control_loop(
+            robot.bus,
+            lambda: (robot.get_observation(), robot.send_action(leader.get_action())),
+            args,
+        )
+    finally:
         leader.disconnect()
         robot.disconnect()
 
 
+def demo(argv: list[str]) -> None:
+    bus = DemoBus()
+    control_loop(bus, bus.step, loop_args("demo", argv))
+
+
 def main() -> None:
-    command = sys.argv[1] if len(sys.argv) > 1 else "teleop"
-    commands = {"setup": setup, "calibrate": calibrate, "teleop": teleop}
+    argv = sys.argv[1:]
+    command = argv.pop(0) if argv and not argv[0].startswith("-") else "teleop"
+    commands: dict[str, Callable[[list[str]], None]] = {
+        "setup": lambda _: setup(),
+        "calibrate": lambda _: calibrate(),
+        "teleop": teleop,
+        "demo": demo,
+    }
     if command not in commands:
         sys.exit(__doc__)
-    commands[command]()
+    commands[command](argv)
 
 
 if __name__ == "__main__":
