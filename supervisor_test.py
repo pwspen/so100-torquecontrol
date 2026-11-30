@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import supervisor
-from settings import LiveSettings, Settings
+from control.settings import LiveSettings, Settings
 from supervisor import Supervisor
 
 MAIN = str(Path(__file__).with_name("main.py"))

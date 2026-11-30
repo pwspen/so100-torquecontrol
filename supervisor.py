@@ -21,9 +21,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import IO, Any
 
-from dashboard import STREAM_INTERVAL, Dashboard
-from settings import LiveSettings
-from telemetry import status_line
+from control.settings import LiveSettings
+from control.telemetry import status_line
+from dashboard.dashboard import STREAM_INTERVAL, Dashboard
 
 STOP_TIMEOUT = 5.0  # s a child gets to stop cleanly before it's killed
 SETTINGS_ENV = "ROBOT_SETTINGS"  # the child's starting settings, as JSON

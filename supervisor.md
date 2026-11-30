@@ -36,11 +36,11 @@ shown as output too. The supervisor echoes both to the terminal.
 Nothing in the child may prompt, since its stdin is the settings pipe. lerobot
 prompts on connect when the motors don't match the calibration file, which
 happens after a killed run leaves the gripper's limits widened
-([gripper.md](gripper.md)). `connect` in `main.py` writes the file to the motors
+([gripper.md](control/gripper.md)). `connect` in `main.py` writes the file to the motors
 instead, as pressing Enter there would. With no calibration file it exits and
 asks you to run `calibrate`. Each snapshot the dashboard streams carries `process` (state, pid,
 exit code, and the output while not running) and `pose`, the joint angles for
-the [3D view](viewer.md), which the supervisor serves, so it outlives the child.
+the [3D view](dashboard/viewer.md), which the supervisor serves, so it outlives the child.
 
 `--no-dashboard` skips the supervisor and runs the loop in the terminal process,
 where the first Ctrl+C stops it cleanly and a second one ends it at once.

@@ -25,13 +25,13 @@ from lerobot.teleoperators.so_leader import SO100Leader, SO100LeaderConfig
 from lerobot.utils.robot_utils import precise_sleep
 from serial.tools import list_ports
 
-import viewer
-from demo import DemoBus
-from gripper import GRIPPER, overshoot
-from limiter import Limiter
-from settings import LiveSettings, Settings
+from control.demo import DemoBus
+from control.gripper import GRIPPER, overshoot
+from control.limiter import Limiter
+from control.settings import LiveSettings, Settings
+from control.telemetry import Bus, Telemetry, log_header, log_row, status_line
+from dashboard import viewer
 from supervisor import PRINT_INTERVAL, Link, Supervisor, stop_signal
-from telemetry import Bus, Telemetry, log_header, log_row, status_line
 
 CONFIG = Path(__file__).with_name("ports.json")
 BIN = Path(sys.executable).parent

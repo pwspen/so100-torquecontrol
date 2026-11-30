@@ -5,10 +5,10 @@ from typing import Any
 
 from lerobot.motors import MotorCalibration
 
-from demo import GRASP, DemoBus
-from gripper import GRIPPER, overshoot
-from limiter import Limiter, usage
-from telemetry import Telemetry
+from control.demo import GRASP, DemoBus
+from control.gripper import GRIPPER, overshoot
+from control.limiter import Limiter, usage
+from control.telemetry import Telemetry
 
 
 class FakeBus:
