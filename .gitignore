@@ -8,3 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Machine-specific arm USB serial numbers
+ports.json
