@@ -42,9 +42,9 @@ THREE_FILES = {
 # lerobot reports degrees from the middle of each joint's calibrated range (the
 # gripper 0-100 % open); the URDF wants radians from its own zero. Per joint:
 # (sign, URDF angle at lerobot 0). Starts at the middle of the URDF limits, tune
-# against the real arm.
+# against the real arm. shoulder_pan's sign is checked: the URDF turns the other way.
 POSE: dict[str, tuple[float, float]] = {
-    "shoulder_pan": (1.0, 0.0),
+    "shoulder_pan": (-1.0, 0.0),
     "shoulder_lift": (1.0, 1.75),
     "elbow_flex": (1.0, -1.57),
     "wrist_flex": (1.0, -0.65),

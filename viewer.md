@@ -21,8 +21,8 @@ right-drag to pan. `--no-viewer` turns it off.
   to every snapshot it sends the dashboard. lerobot reports degrees from the
   middle of the calibrated range (gripper 0–100 % open), and the URDF wants
   radians from its own zero. `POSE` in `viewer.py` maps one to the other as a sign
-  plus the URDF angle at lerobot 0. It starts at the middle of the URDF limits and
-  has not been checked against the real arm yet. If a joint turns the wrong way or
+  plus the URDF angle at lerobot 0. It starts at the middle of the URDF limits.
+  Only `shoulder_pan`'s sign has been checked against the real arm, and it's -1. If a joint turns the wrong way or
   sits offset, fix its entry there. `GRIPPER_RANGE` does the same for the jaw.
 - **Load:** the servo that drives each joint (the last visual mesh of the joint's
   parent link) is tinted by load, in 5 % steps, with the dashboard's `loadColor`.
